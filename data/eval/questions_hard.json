@@ -1,0 +1,140 @@
+[
+  {
+    "question": "模型回答时为什么看不到更早之前说过的话？",
+    "expected_source": "context-budget.md",
+    "answerable": true
+  },
+  {
+    "question": "输入超出窗口时，系统会丢弃哪些消息、必须保留什么？",
+    "expected_source": "context-budget.md",
+    "answerable": true
+  },
+  {
+    "question": "为什么要给上下文设预算，而不是能塞多少塞多少？",
+    "expected_source": "context-budget.md",
+    "answerable": true
+  },
+  {
+    "question": "中文和英文的 token 估算分别按什么比例？",
+    "expected_source": "context-budget.md",
+    "answerable": true
+  },
+  {
+    "question": "鸡蛋液里加一勺水有什么作用？",
+    "expected_source": "cooking.md",
+    "answerable": true
+  },
+  {
+    "question": "番茄炒蛋想让汤汁多一点，应该怎么做？",
+    "expected_source": "cooking.md",
+    "answerable": true
+  },
+  {
+    "question": "7B 模型用 FP16 权重占多少显存？",
+    "expected_source": "deployment-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "并发数升高时，为什么显存会更紧张？",
+    "expected_source": "deployment-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "TTFT 和 TPOT 分别衡量什么？",
+    "expected_source": "deployment-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "什么情况下自建推理服务比直接调云 API 更划算？",
+    "expected_source": "deployment-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "RAG 切块时 overlap 的作用和代价是什么？",
+    "expected_source": "rag-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "只做 BM25 检索有什么局限，怎么补？",
+    "expected_source": "rag-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "向量相似度高，能说明答案一定正确吗？",
+    "expected_source": "rag-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "SSE 能不能像 WebSocket 一样双向通信？",
+    "expected_source": ["sse-streaming.md", "websocket.md"],
+    "answerable": true
+  },
+  {
+    "question": "流式响应已经开始后模型出错，HTTP 状态码还能改成 500 吗？",
+    "expected_source": "sse-streaming.md",
+    "answerable": true
+  },
+  {
+    "question": "前端解析 SSE 时，为什么不能每收到一段就直接 JSON.parse？",
+    "expected_source": "sse-streaming.md",
+    "answerable": true
+  },
+  {
+    "question": "JSON 模式能保证字段和类型都对吗？",
+    "expected_source": "structured-output.md",
+    "answerable": true
+  },
+  {
+    "question": "结构化输出校验失败会重试几次？两次都失败怎么处理？",
+    "expected_source": "structured-output.md",
+    "answerable": true
+  },
+  {
+    "question": "工具调用返回 tool 消息时，为什么必须带 tool_call_id？",
+    "expected_source": "tool-calling.md",
+    "answerable": true
+  },
+  {
+    "question": "Agent 的工具循环什么时候结束？为什么要限制最大步数？",
+    "expected_source": "tool-calling.md",
+    "answerable": true
+  },
+  {
+    "question": "工具执行结果和模型的最终解释，哪个更可信？",
+    "expected_source": "tool-calling.md",
+    "answerable": true
+  },
+  {
+    "question": "RAG 评测通常看哪些指标？",
+    "expected_source": "rag-basics.md",
+    "answerable": true
+  },
+  {
+    "question": "SSE 支持传输二进制帧吗？",
+    "answerable": false
+  },
+  {
+    "question": "RAG 应该选哪个 embedding 模型？",
+    "answerable": false
+  },
+  {
+    "question": "vLLM 的 PagedAttention 具体是怎么实现的？",
+    "answerable": false
+  },
+  {
+    "question": "番茄炒蛋需要放多少克盐？",
+    "answerable": false
+  },
+  {
+    "question": "WebSocket 的心跳间隔建议设为多少秒？",
+    "answerable": false
+  },
+  {
+    "question": "工具调用循环默认最多允许几步？",
+    "answerable": false
+  },
+  {
+    "question": "上下文预算估算用的是哪个 tokenizer？",
+    "answerable": false
+  }
+]

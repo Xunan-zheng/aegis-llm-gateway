@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LLM Lab · Week 1</title>
+  <style>
+    :root {
+      --bg: #0a0e14;
+      --panel: #111722;
+      --panel-2: #0d1420;
+      --line: #1e293b;
+      --text: #e2e8f0;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.12);
+      --user: #172033;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --bad: #f87171;
+      --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      --sans: ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.6;
+    }
+    header {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 0 22px;
+      border-bottom: 1px solid var(--line);
+      background: linear-gradient(180deg, #0e1521, #0a0e14);
+    }
+    .brand { display: flex; align-items: baseline; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
+    .brand .sub { color: var(--muted); font-size: 12px; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); }
+    .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); }
+    .badge.bad { color: var(--bad); border-color: rgba(248, 113, 113, 0.35); }
+
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 390px;
+      height: calc(100vh - 64px);
+    }
+    .chat-panel { display: flex; flex-direction: column; min-width: 0; }
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 26px 26px 10px;
+      scroll-behavior: smooth;
+    }
+    .empty { color: var(--muted); max-width: 520px; margin: 40px auto; text-align: center; }
+    .empty h2 { color: var(--text); font-size: 20px; margin-bottom: 8px; }
+    .msg { margin: 0 0 22px; }
+    .msg-head { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .msg.user .msg-head { color: var(--accent); }
+    .bubble {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+      max-width: 860px;
+    }
+    .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
+    .msg.user .bubble {
+      background: var(--user);
+      border-color: #22304a;
+      white-space: pre-wrap;
+    }
+    .msg.user .msg-head { text-align: right; }
+    .meta { font-family: var(--mono); font-size: 11px; color: var(--muted); min-height: 0; }
+    .meta:not(:empty) { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
+    .bubble-body { white-space: pre-wrap; word-break: break-word; }
+    .error-text { color: var(--bad); }
+    .reasoning { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+    .reasoning summary { cursor: pointer; color: var(--accent); }
+    .reasoning pre { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; margin: 8px 0 0; }
+
+    .composer {
+      display: flex;
+      gap: 10px;
+      align-items: flex-end;
+      padding: 14px 26px 20px;
+      border-top: 1px solid var(--line);
+      background: var(--panel-2);
+    }
+    .composer textarea {
+      flex: 1;
+      resize: none;
+      min-height: 46px;
+      max-height: 160px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.5;
+      outline: none;
+    }
+    .composer textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    button {
+      border: 1px solid transparent;
+      background: var(--accent);
+      color: #04121c;
+      font-weight: 700;
+      font-family: var(--sans);
+      padding: 10px 16px;
+      border-radius: 9px;
+      cursor: pointer;
+      font-size: 14px;
+      transition: filter 0.15s ease, opacity 0.15s ease;
+    }
+    button:hover { filter: brightness(1.08); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .side {
+      border-left: 1px solid var(--line);
+      background: var(--panel-2);
+      padding: 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--panel);
+      padding: 14px;
+    }
+    .card h2 { margin: 0 0 6px; font-size: 14px; letter-spacing: 0.2px; }
+    .card p { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; }
+    .card code { font-family: var(--mono); font-size: 12px; color: var(--accent); }
+    .card button { width: 100%; }
+    .card pre {
+      margin: 10px 0 0;
+      padding: 10px;
+      background: #0a101a;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 230px;
+      overflow: auto;
+      color: #c7d5e8;
+    }
+    .card textarea {
+      width: 100%;
+      resize: vertical;
+      min-height: 58px;
+      margin-bottom: 8px;
+      padding: 9px 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #0a101a;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.5;
+      outline: none;
+    }
+    .card textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .agent-out { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; font-size: 12.5px; }
+    .agent-out .placeholder { color: var(--muted); }
+    .step {
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 8px 10px;
+      background: #0a101a;
+    }
+    .step-title { font-family: var(--mono); font-size: 11.5px; color: var(--accent); word-break: break-all; }
+    .step pre { margin: 6px 0 0; max-height: 110px; }
+    .answer {
+      border-radius: 8px;
+      padding: 9px 10px;
+      background: rgba(52, 211, 153, 0.08);
+      border: 1px solid rgba(52, 211, 153, 0.25);
+      white-space: pre-wrap;
+    }
+    .answer.error { color: var(--bad); background: rgba(248, 113, 113, 0.08); border-color: rgba(248, 113, 113, 0.25); }
+    .tasks { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; }
+    .tasks li { margin-bottom: 6px; }
+    .tasks strong { color: var(--text); font-weight: 600; }
+    .footer-note { color: #5b6b82; font-size: 11px; text-align: center; margin-top: auto; }
+
+    @media (max-width: 1020px) {
+      main { grid-template-columns: 1fr; height: auto; }
+      .messages { max-height: 62vh; }
+      .side { border-left: none; border-top: 1px solid var(--line); }
+      .brand .sub { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>LLM Lab</h1>
+      <span class="sub">L1 · 流式聊天 / 结构化输出 / 工具调用 / 知识库问答</span>
+    </div>
+    <div id="badge" class="badge">连接中…</div>
+  </header>
+
+  <main>
+    <section class="chat-panel">
+      <div id="messages" class="messages">
+        <div class="empty" id="empty">
+          <h2>第一周实验台</h2>
+          <p>三条链路共用同一套 provider 抽象：DeepSeek / Ollama / mock。<br />先在右侧跑两个演示，再在下面聊天。</p>
+        </div>
+      </div>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button type="submit" id="send">发送</button>
+      </form>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <h2>结构化输出</h2>
+        <p>自由文本 → <code>MeetingNote</code> JSON。JSON 模式 + Pydantic 校验，失败自动重试一次。</p>
+        <button id="extractBtn">运行抽取</button>
+        <pre id="extractOut">尚未运行</pre>
+      </section>
+
+      <section class="card">
+        <h2>Agent 工具调用</h2>
+        <p>模型自主决定调用 <code>get_current_time</code> 与 <code>calculate</code>，每一步都可复盘。</p>
+        <button id="agentBtn">运行 Agent</button>
+        <div id="agentOut" class="agent-out"><span class="placeholder">尚未运行</span></div>
+      </section>
+
+      <section class="card">
+        <h2>知识库问答</h2>
+        <p><code>data/docs</code> 里的文档 → BM25 检索 → 带来源引用的回答。</p>
+        <textarea id="ragQuestion" rows="2" placeholder="例如：token 预算怎么算"></textarea>
+        <button id="ragBtn">提问</button>
+        <div id="ragOut" class="agent-out"><span class="placeholder">尚未提问</span></div>
+      </section>
+
+      <section class="card">
+        <h2>本周动手任务</h2>
+        <ul class="tasks">
+          <li><strong>停止生成</strong>：用 AbortController 给聊天加取消按钮</li>
+          <li><strong>压预算</strong>：把 <code>HISTORY_TOKEN_BUDGET</code> 改成 500，观察省略提示</li>
+          <li><strong>改契约</strong>：给 <code>MeetingNote</code> 加 <code>risks</code> 字段并更新 prompt</li>
+          <li><strong>换后端</strong>：装 Ollama 后把 provider 切到 ollama</li>
+        </ul>
+      </section>
+
+      <div class="footer-note">mock 模式不调用真实模型 · 填 key 后切换 deepseek</div>
+    </aside>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const history = [{ role: "system", content: "你是一个简洁、准确的助手。回答用中文。" }];
+    let busy = false;
+
+    const EXTRACT_SAMPLE =
+      "11 月 25 日开 Q3 增长复盘会。王敏、李哲、陈晨参加。" +
+      "会议决定下季度重点投入企业版，预算增加 20%。" +
+      "李哲负责 12 月 5 日前输出企业版需求清单；" +
+      "陈晨在 12 月 12 日前把监控迁移到新看板。";
+    const AGENT_SAMPLE = "现在几点？帮我算一下 (35*12+8)/4，然后告诉我结果。";
+
+    function scrollToBottom() {
+      const box = $("messages");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function refreshHealth() {
+      const badge = $("badge");
+      try {
+        const res = await fetch("/api/health");
+        const h = await res.json();
+        let cls = "badge ok";
+        let text = `${h.provider} · ${h.model}`;
+        if (h.provider === "mock") {
+          cls = "badge warn";
+          text = "mock · 本地模拟";
+        } else if (h.provider === "deepseek" && !h.key_configured) {
+          cls = "badge bad";
+          text = "deepseek · 未配置 key";
+        }
+        badge.className = cls;
+        badge.textContent = text;
+        badge.title = h.tools_supported ? "支持工具调用" : "当前模型不支持工具调用";
+      } catch {
+        badge.className = "badge bad";
+        badge.textContent = "服务未连接";
+      }
+    }
+
+    function addMessage(role, text = "") {
+      const empty = $("empty");
+      if (empty) empty.remove();
+
+      const msg = document.createElement("div");
+      msg.className = `msg ${role}`;
+
+      const head = document.createElement("div");
+      head.className = "msg-head";
+      head.textContent = role === "user" ? "你" : "AI";
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+
+      const meta = document.createElement("div");
+      meta.className = "meta";
+
+      const reasoning = document.createElement("details");
+      reasoning.className = "reasoning";
+      reasoning.hidden = true;
+      const summary = document.createElement("summary");
+      summary.textContent = "推理过程";
+      const reasoningPre = document.createElement("pre");
+      reasoning.append(summary, reasoningPre);
+
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "bubble-body";
+      bodyEl.textContent = text;
+
+      bubble.append(meta, reasoning, bodyEl);
+      msg.append(head, bubble);
+      $("messages").append(msg);
+      scrollToBottom();
+      return msg;
+    }
+
+    function parseSSE(block) {
+      let event = "message";
+      const dataLines = [];
+      for (const rawLine of block.split("\n")) {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+      if (!dataLines.length) return null;
+      try {
+        return { event, data: JSON.parse(dataLines.join("\n")) };
+      } catch {
+        return null;
+      }
+    }
+
+    async function send() {
+      const input = $("input");
+      const text = input.value.trim();
+      if (!text || busy) return;
+
+      busy = true;
+      const sendBtn = $("send");
+      sendBtn.disabled = true;
+      sendBtn.textContent = "生成中";
+      input.value = "";
+      input.style.height = "auto";
+
+      history.push({ role: "user", content: text });
+      addMessage("user", text);
+      const msg = addMessage("assistant", "");
+      const bodyEl = msg.querySelector(".bubble-body");
+      const metaEl = msg.querySelector(".meta");
+      const reasoningEl = msg.querySelector(".reasoning");
+      const reasoningPre = reasoningEl.querySelector("pre");
+
+      let acc = "";
+      let errorText = "";
+
+      const consume = (block) => {
+        const parsed = parseSSE(block);
+        if (!parsed) return;
+        const { event, data } = parsed;
+        if (event === "meta") {
+          let line = `${data.provider} / ${data.model} · 上下文约 ${data.est_context_tokens} tokens`;
+          if (data.dropped) line += ` · 省略 ${data.dropped} 条旧消息`;
+          metaEl.textContent = line;
+        } else if (event === "delta") {
+          acc += data.text;
+          bodyEl.textContent = acc;
+          scrollToBottom();
+        } else if (event === "reasoning") {
+          reasoningEl.hidden = false;
+          reasoningPre.textContent += data.text;
+        } else if (event === "done") {
+          if (data.usage) {
+            metaEl.textContent += ` · 输入 ${data.usage.prompt_tokens} / 输出 ${data.usage.completion_tokens} tokens`;
+          }
+        } else if (event === "error") {
+          errorText = data.message;
+          bodyEl.textContent = "错误：" + data.message;
+          bodyEl.classList.add("error-text");
+        }
+      };
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messages: history }),
+        });
+        if (!res.ok || !res.body) {
+          let detail = `HTTP ${res.status}`;
+          try {
+            const payload = await res.json();
+            detail = payload.detail || detail;
+          } catch { /* 响应不是 JSON */ }
+          throw new Error(detail);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split("\n\n");
+          buffer = blocks.pop() || "";
+          blocks.forEach(consume);
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) consume(buffer);
+      } catch (err) {
+        errorText = err.message;
+        bodyEl.textContent = "请求失败：" + err.message;
+        bodyEl.classList.add("error-text");
+      } finally {
+        if (acc) history.push({ role: "assistant", content: acc });
+        if (!acc && !errorText) bodyEl.textContent = "（未收到内容）";
+        busy = false;
+        sendBtn.disabled = false;
+        sendBtn.textContent = "发送";
+        scrollToBottom();
+      }
+    }
+
+    async function runExtract() {
+      const btn = $("extractBtn");
+      const out = $("extractOut");
+      btn.disabled = true;
+      out.textContent = "运行中…";
+      try {
+        const res = await fetch("/api/extract", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: EXTRACT_SAMPLE }),
+        });
+        const payload = await res.json();
+        if (!res.ok) throw new Error(payload.detail || res.statusText);
+        out.textContent =
+          `尝试 ${payload.attempts} 次 · 模型 ${payload.model}\n\n` +
+          JSON.stringify(payload.data, null, 2);
+      } catch (err) {
+        out.textContent = "失败：" + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function runAgent() {
+      const btn = $("agentBtn");
+      const out = $("agentOut");
+      btn.disabled = true;
+      out.textContent = "运行中…";
+      try {
+        const res = await fetch("/api/agent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: AGENT_SAMPLE }),
+        });
+        const payload = await res.json();
+        if (!res.ok) throw new Error(payload.detail || res.statusText);
+
+        out.textContent = "";
+        if (!payload.supported) {
+          const note = document.createElement("div");
+          note.textContent = payload.answer;
+          note.className = "answer error";
+          out.append(note);
+          return;
+        }
+
+        (payload.steps || []).forEach((step, index) => {
+          const row = document.createElement("div");
+          row.className = "step";
+          const title = document.createElement("div");
+          title.className = "step-title";
+          title.textContent = `${index + 1}. ${step.name}(${JSON.stringify(step.arguments)})`;
+          const pre = document.createElement("pre");
+          pre.textContent = String(step.result);
+          row.append(title, pre);
+          out.append(row);
+        });
+
+        const answer = document.createElement("div");
+        answer.className = "answer";
+        answer.textContent = "最终回答：" + payload.answer;
+        out.append(answer);
+      } catch (err) {
+        out.textContent = "失败：" + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function runRag() {
+      const question = $("ragQuestion").value.trim();
+      if (!question) return;
+      const btn = $("ragBtn");
+      const out = $("ragOut");
+      btn.disabled = true;
+      out.textContent = "检索并生成中…";
+      try {
+        const res = await fetch("/api/rag", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, k: 3 }),
+        });
+        const payload = await res.json();
+        if (!res.ok) throw new Error(payload.detail || res.statusText);
+
+        out.textContent = "";
+        const answer = document.createElement("div");
+        answer.className = "answer";
+        answer.textContent = payload.answer;
+        out.append(answer);
+
+        (payload.sources || []).forEach((source) => {
+          const row = document.createElement("div");
+          row.className = "step";
+          const title = document.createElement("div");
+          title.className = "step-title";
+          title.textContent = `[${source.source} #${source.chunk_index + 1}] score=${source.score.toFixed(3)}`;
+          const preview = document.createElement("pre");
+          preview.textContent = source.preview;
+          row.append(title, preview);
+          out.append(row);
+        });
+      } catch (err) {
+        out.textContent = "失败：" + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    $("composer").addEventListener("submit", (event) => {
+      event.preventDefault();
+      send();
+    });
+
+    $("input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        send();
+      }
+    });
+
+    $("input").addEventListener("input", () => {
+      const input = $("input");
+      input.style.height = "auto";
+      input.style.height = Math.min(input.scrollHeight, 160) + "px";
+    });
+
+    $("extractBtn").addEventListener("click", runExtract);
+    $("agentBtn").addEventListener("click", runAgent);
+    $("ragBtn").addEventListener("click", runRag);
+
+    refreshHealth();
+  </script>
+</body>
+</html>

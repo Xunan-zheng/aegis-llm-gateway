@@ -1,0 +1,17 @@
+[
+  {"question": "系统是怎么算每次给模型留多少上下文空间的？", "expected_source": "context-budget.md", "answerable": true},
+  {"question": "流式响应里一个事件和下一个事件用什么隔开？", "expected_source": "sse-streaming.md", "answerable": true},
+  {"question": "如果工具调用返回的 id 对不上，会发生什么？", "expected_source": "tool-calling.md", "answerable": true},
+  {"question": "结构化输出解析失败以后会重新试几次？", "expected_source": "structured-output.md", "answerable": true},
+  {"question": "vLLM 里首 token 延迟指的是什么？", "expected_source": "deployment-basics.md", "answerable": true},
+  {"question": "做番茄炒蛋第一步先下锅的是鸡蛋还是番茄？", "expected_source": "cooking.md", "answerable": true},
+ {"question": "RAG 切块重叠和上下文预算之间是什么关系？", "expected_source": "rag-basics.md", "answerable": true},
+  {"question": "量子纠缠和量子力学的基本假设是什么？", "expected_source": null, "answerable": false},
+  {"question": "给我推荐一部好看的科幻电影", "expected_source": null, "answerable": false},
+  {"question": "明天北京会下雨吗？", "expected_source": null, "answerable": false}
+,
+{"question": "我怎么控制每轮对话发给模型的文本量？", "expected_source": "context-budget.md", "answerable": true},
+{"question": "FP16 下 7B 模型的权重大约占多少显存？", "expected_source": "deployment-basics.md", "answerable": true},
+{"question": "SSE 和 WebSocket 有什么区别？", "expected_source": "websocket.md", "answerable": true},
+{"question": "怎么用 Python 读取 Excel 文件？", "expected_source": null, "answerable": false}
+]

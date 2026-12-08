@@ -1,0 +1,27 @@
+# Example Caddyfile for a single-host deployment.
+#
+# 1. Replace gw.example.com with your domain (ICP filing is required for a
+#    mainland-China server before serving HTTP/HTTPS on this domain).
+# 2. Caddy obtains and renews the certificate automatically.
+# 3. Keep the gateway container bound to 127.0.0.1:8001; only Caddy is public.
+
+gw.example.com {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+
+    # The gateway has its own per-key quota; this is a coarse body cap.
+    request_body {
+        max_size 1MB
+    }
+
+    reverse_proxy 127.0.0.1:8001 {
+        # SSE needs buffering disabled.
+        flush_interval -1
+    }
+}
