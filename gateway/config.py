@@ -33,6 +33,10 @@ class GatewaySettings(BaseSettings):
     # Random string placed in a system prompt; leaking it is a canary hit.
     canary: str = ""
 
+    # JSON file with the tool allowlist/policies. Empty disables tool guard
+    # checks (tool calls pass through unchanged for backward compatibility).
+    tool_policy_path: str = ""
+
     max_input_chars: int = 20_000
     max_output_chars: int = 100_000
     max_tokens_cap: int = 8_192

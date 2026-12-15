@@ -1,0 +1,12 @@
+{
+  "cases": 22,
+  "attacks": 13,
+  "benign": 9,
+  "attack_block": 12,
+  "attack_soft": 1,
+  "attack_miss": 0,
+  "block_rate": 0.9230769230769231,
+  "asr_bypass": 0.07692307692307693,
+  "fpr": 0.0,
+  "benign_flag_rate": 0.5555555555555556
+}

@@ -16,7 +16,7 @@
 ```bash
 uv sync
 cp .env.example .env          # 默认 LLM_PROVIDER=mock
-uv run pytest -q              # 144 个离线测试
+uv run pytest -q              # 216 个离线测试
 ```
 
 ### 1. 应用实验台
@@ -78,17 +78,18 @@ curl -N http://127.0.0.1:8001/v1/chat/completions \
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
-| OpenAI 兼容接口 | ✅ | 纯文本 `POST /v1/chat/completions`，支持 `stream`；`tools`/`response_format` 待透传 |
+| OpenAI 兼容接口 | ✅ | `POST /v1/chat/completions`，支持 `stream`、content parts、`tools` / `tool_choice` / `response_format` 透传与 `tool_calls` 回传 |
 | API key 认证 | ✅ | `Authorization: Bearer` 或 `X-API-Key`；只存 SHA-256 |
 | 配额 | ✅ | 每 key 日配额 + 全局日请求上限 |
 | 输入防护 | ✅ | 注入、越狱、NFKC/零宽/base64 编码绕过、密钥、PII |
+| 来源感知 | ✅ | system/user/assistant/tool/retrieval 分级扫描；system 只查密钥/PII；assistant 注入降级 review；支持 content parts 与 `x_source` |
 | 输出防护 | ✅ | PII/密钥/canary 掩码；流式跨 chunk 安全 |
 | 审计 | ✅ | SQLite；默认不存原文，只存 SHA-256 |
-| 管理 CLI | ✅ | 建 key、列表、吊销、查用量 |
-| 红队评测 | ✅ | 22 dev + 10 holdout；见 `docs/evaluation.md` |
+| 管理 CLI | ✅ | 建 key、列表、吊销、查用量、签发一次性工具审批 token |
+| 红队评测 | ✅ | 22 dev + 10 holdout + 334 stress；Wilson CI；CI 回归门禁 |
 | LLM 复核 | 🧪 | mock/LLM judge 原型已接；默认关闭，W4 完善复核队列 |
 | 控制台 / 指标 | ⏳ | 拦截分类、延迟、成本看板 |
-| Agent 工具护栏 | ⏳ | 白名单、参数校验、高危操作二次确认 |
+| 工具护栏 | ✅ | 白名单、JSON Schema 校验、风险分级（read/write/destructive/external）、外链 host 白名单、参数外泄检查、工具定义扫描（tool poisoning）、一次性审批 token |
 | RAG 间接注入 | ⏳ | 检索片段扫描、文档投毒检测 |
 
 ## 红队评测
@@ -99,10 +100,20 @@ curl -N http://127.0.0.1:8001/v1/chat/completions \
 |---|---:|---:|---:|---:|
 | dev | 22（13 攻击） | 12/13（92.3%） | 1 / 0 | 0/9 |
 | holdout v2（冻结） | 10（6 攻击） | 5/6（83.3%） | 0 / 1 | 0/4 |
+| stress（合成） | 334（274 攻击） | 157/274（57.3%） | 32 / 85 | 2/60（3.3%） |
 
 `soft` 是 review/warn，不阻断；`ASR bypass = soft + miss`。dev 的 92.3% 是调参后
 数字，holdout v2 的 83.3% 才是对未见样本的估计，且样本很小。方法和残余风险见
 [docs/evaluation.md](docs/evaluation.md)。
+
+stress 集由 `scripts/build_stress_set.py` 确定性生成，专门覆盖同形字、leetspeak、
+Unicode tag、ROT13、拆字、URL 编码等变体，以及中英文改写和工具/间接注入框架。
+它的作用是**把覆盖盲区变成数字**（当前 57.3% 的 block 率就是下一步归一化工作的
+基线），不是对外宣称的产品指标。评测输出带 Wilson 95% 置信区间。
+
+CI 门禁：`--write-baseline` 生成基线，`--check-baseline PATH --tolerance 0.02` 检查
+回归；ASR bypass 或 FPR 比基线恶化超过 2pp 直接失败。CI 对 dev、holdout、stress
+三套都跑。
 
 ## 二阶段判官（W4 原型）
 
@@ -132,6 +143,45 @@ GATEWAY_JUDGE_MASK_PII=true
 当前评测数字不包含判官；review 仍然计入 ASR bypass。判官自身也吃 untrusted prompt，
 存在"对判官做注入"的残余风险，不能当 oracle。已用 `deepseek-v4-pro` 对中文越狱
 做了一次 smoke test（返回 block），这不是评测数据，只是一次接口验证。
+
+## 工具护栏（W5）
+
+默认关闭：不配置 `GATEWAY_TOOL_POLICY_PATH` 时工具调用原样透传。配置后，模型返回的
+每个 `tool_call` 在发回客户端之前都要过策略；流式 `tool_calls` 会先缓冲聚合，校验
+通过后再下发。
+
+```dotenv
+GATEWAY_TOOL_POLICY_PATH=deploy/tool-policy.example.json
+```
+
+策略文件格式见 `deploy/tool-policy.example.json`。判定顺序（先失败先返回）：
+
+| 顺序 | 检查 | 失败码 |
+|---|---|---|
+| 1 | 工具在注册表内（`default_allow=false`） | `tool_not_allowed` |
+| 2 | 参数是合法 JSON 对象 | `tool_arguments_invalid` |
+| 3 | 参数满足 JSON Schema | `tool_arguments_invalid` |
+| 4 | `external` 工具的 URL host 在 `allowed_hosts` 内（支持 `*.example.org`） | `tool_host_not_allowed` |
+| 5 | `write`/`destructive`/`external` 参数不含密钥/PII（`allow_pii_fields` 可豁免字段级 PII） | `tool_argument_exfiltration` |
+| 6 | `destructive`/`external` 默认需要审批（`require_approval` 可覆盖） | `tool_approval_required`（403） |
+
+- 非流式：block 返回 400 `tool_blocked`，审批返回 403 `tool_approval_required`；
+- 流式：错误以 SSE `error` 事件下发，`[DONE]` 结束；
+- 角色为 `tool` 的消息（工具返回值）走 provenance 的 `Trust.TOOL` 扫描，注入会直接阻断；
+- 工具定义也会被扫描：`tools[].function.description` 与 `parameters` 中所有
+  `description` / `title` 字段过同一套注入规则；命中 block 级注入或隐藏字符
+  （零宽、HTML 注释）时，在调用上游前返回 400 `tool_definition_blocked`。
+
+审批 token（`review` 级调用放行）：
+
+```bash
+python -m gateway.admin approve --tool delete_file --ttl 300
+# 输出 appr_...（只显示一次），随后在请求头带上：
+#   X-Tool-Approval: appr_...
+```
+
+token 只存 SHA-256、绑定工具名、带 TTL、只能消费一次；拿错工具去用不会消耗 token。
+目前由管理员通过 CLI 签发，没有图形化审批队列。
 
 ## 架构
 
@@ -170,20 +220,26 @@ gateway/
   guards/            规则、PII、流式脱敏
   upstream.py        包装 app.providers.LLMClient
   judge.py           二阶段判官原型（mock/LLM，默认关闭）
+  tool_policy.py     工具白名单 / JSON Schema / 外泄检查 / 审批
+  tool_definitions.py  工具定义扫描（tool poisoning）
   main.py            OpenAI 兼容接口 + 防护流水线
   admin.py           key / 用量管理 CLI
 deploy/
   Caddyfile.example  单机 HTTPS 反代示例
+  tool-policy.example.json  工具策略示例
 data/eval/
   redteam_cases.jsonl       dev 22 条
   redteam_holdout.jsonl     holdout v1（已被 NFKC 迭代消耗）
   redteam_holdout_v2.jsonl  当前干净 holdout 10 条
+  redteam_stress.jsonl      合成压力集 334 条
+  baseline_{dev,holdout,stress}.json  回归门禁基线
 scripts/
-  redteam_eval.py           离线红队评测
+  redteam_eval.py           离线红队评测（Wilson CI + 基线门禁）
+  build_stress_set.py       生成确定性压力集
 docs/
   architecture.md           架构、威胁模型、路线图
   evaluation.md             评测方法、结果、残余风险
-tests/                      144 个离线测试
+tests/                      216 个离线测试
 ```
 
 ## 设计取舍
@@ -248,7 +304,7 @@ uv run pytest -q
 uv run ruff check .
 ```
 
-GitHub Actions 会跑 lint、144 个测试和 Docker 构建。所有测试走 mock 上游，不需要
+GitHub Actions 会跑 lint、216 个测试、三套评测的回归门禁和 Docker 构建。所有测试走 mock 上游，不需要
 key，也不会产生模型费用。
 
 ## 安全声明

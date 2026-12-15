@@ -26,9 +26,11 @@ FastAPI gateway (127.0.0.1:8001)
   |
   +-- 1. authenticate(key)        SQLite api_keys, SHA-256 hash
   +-- 2. consume quota            per-key daily + global daily
-  +-- 3. input guard              injection / secret / PII / encoding (NFKC, zero-width, base64)
+  +-- 3. input guard              provenance-aware: system/user/assistant/tool/retrieval
+  |                               injection / secret / PII / encoding (NFKC, zero-width, base64)
   +-- 3b. judge (optional)        review findings only; fail soft to review by default
   +-- 4. upstream                 DeepSeek | vLLM | mock (OpenAI compatible)
+  +-- 4b. tool guard (optional)   allowlist / JSON Schema / hosts / exfil / approval
   +-- 5. output guard             redact secrets/PII/canary, streaming safe
   +-- 6. audit                    SQLite audit_log + usage_daily
   |
@@ -46,8 +48,11 @@ OpenAI-compatible SSE or JSON
 | `gateway/config.py` | `GATEWAY_*` 环境变量 |
 | `gateway/store.py` | SQLite：API key、日配额、审计、用量 |
 | `gateway/guards/` | 规则、敏感信息识别、流式脱敏 |
+| `gateway/guards/provenance.py` | 来源分级：Segment / Trust / scan_segments |
 | `gateway/upstream.py` | 把现有 `LLMClient` 包成网关上游 |
 | `gateway/judge.py` | 二阶段判官原型：MockJudge / LLMJudge，默认 fail soft to review |
+| `gateway/tool_policy.py` | 工具护栏：白名单、JSON Schema、host 白名单、外泄检查、审批 |
+| `gateway/tool_definitions.py` | 工具定义扫描：description / parameters 中的注入与隐藏字符 |
 | `gateway/main.py` | OpenAI 兼容 `/v1/chat/completions` |
 | `gateway/admin.py` | 建 key、列表、吊销、查用量 |
 | `scripts/redteam_eval.py` | 离线红队评测：dev / holdout、3x4 矩阵、FPR |
@@ -58,9 +63,9 @@ OpenAI-compatible SSE or JSON
 
 | 风险 | 本项目对应措施 | 状态 |
 |---|---|---|
-| LLM01 Prompt Injection | 规则引擎、NFKC/零宽/base64 归一化、编码绕过检测 | 规则层已完成；判官原型已接，复核队列待做 |
+| LLM01 Prompt Injection | 来源分级（system 不参与注入判定）、规则引擎、NFKC/零宽/base64 归一化、编码绕过检测、工具定义扫描（tool poisoning） | 规则层 + 来源模型 + 工具定义扫描已完成；同形字/leet/tag 归一化待做，判官复核队列待做 |
 | LLM02 Sensitive Information Disclosure | 输入/输出 PII 与密钥识别、掩码 | 规则层已完成 |
-| LLM06 Excessive Agency | 工具白名单、参数校验、高危操作确认 | 待做 |
+| LLM06 Excessive Agency | 工具白名单、JSON Schema 参数校验、host 白名单、参数外泄检查、一次性审批 token | 已完成基础版；图形化审批队列待做 |
 | LLM07 System Prompt Leakage | canary 输出检测 | 检测已完成；注入待接入 |
 | LLM10 Unbounded Consumption | per-key 配额、全局日限额、max_tokens 上限 | 已完成基础版 |
 

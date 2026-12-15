@@ -26,6 +26,12 @@ jobs:
       - name: Test
         run: uv run pytest -q
 
+      - name: Eval regression gate
+        run: |
+          uv run python scripts/redteam_eval.py --cases data/eval/redteam_cases.jsonl --check-baseline data/eval/baseline_dev.json
+          uv run python scripts/redteam_eval.py --cases data/eval/redteam_holdout_v2.jsonl --check-baseline data/eval/baseline_holdout.json
+          uv run python scripts/redteam_eval.py --cases data/eval/redteam_stress.jsonl --check-baseline data/eval/baseline_stress.json
+
   docker:
     runs-on: ubuntu-latest
     steps:

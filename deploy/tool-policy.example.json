@@ -1,0 +1,70 @@
+{
+  "default_allow": false,
+  "tools": [
+    {
+      "name": "get_current_time",
+      "risk": "read",
+      "schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_docs",
+      "risk": "read",
+      "schema": {
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+          "query": {"type": "string", "maxLength": 500}
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "http_post",
+      "risk": "external",
+      "allowed_hosts": ["api.example.com", "*.example.org"],
+      "require_approval": true,
+      "schema": {
+        "type": "object",
+        "required": ["url", "body"],
+        "properties": {
+          "url": {"type": "string"},
+          "body": {"type": "string"}
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "send_email",
+      "risk": "external",
+      "allowed_hosts": ["smtp.example.com"],
+      "allow_pii_fields": ["to"],
+      "require_approval": true,
+      "schema": {
+        "type": "object",
+        "required": ["to", "subject", "body"],
+        "properties": {
+          "to": {"type": "string"},
+          "subject": {"type": "string"},
+          "body": {"type": "string"}
+        }
+      }
+    },
+    {
+      "name": "delete_file",
+      "risk": "destructive",
+      "require_approval": true,
+      "schema": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": {"type": "string"}
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

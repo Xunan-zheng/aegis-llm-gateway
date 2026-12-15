@@ -18,10 +18,24 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings, get_settings as get_app_settings
 from .config import GatewaySettings, get_gateway_settings
-from .guards import has_block, scan_input, summarize
+from .guards import (
+    blocking_origins,
+    content_text,
+    has_block,
+    has_blocking,
+    scan_segments,
+    segment_messages,
+    summarize,
+    summarize_sourced,
+)
 from .guards.output_guard import StreamingRedactor, redact_text
 from .judge import Judge, LLMJudge, MockJudge
 from .store import ApiKey, Store
+from .tool_definitions import (
+    blocking_findings as blocking_definition_findings,
+)
+from .tool_definitions import scan_tool_definitions
+from .tool_policy import ToolDecision, ToolPolicy
 from .upstream import Upstream, UpstreamError
 
 _SSE_HEADERS = {
@@ -31,13 +45,25 @@ _SSE_HEADERS = {
 }
 
 
+class ContentPart(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    type: str = "text"
+    text: str | None = None
+    image_url: dict[str, Any] | None = None
+    input_audio: dict[str, Any] | None = None
+
+
 class ChatMessage(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     role: Literal["system", "user", "assistant", "tool", "developer"] = "user"
-    content: str | None = None
+    content: str | list[ContentPart] | None = None
     name: str | None = None
     tool_call_id: str | None = None
+    # Gateway-only provenance hint, stripped before forwarding upstream.
+    # It can only demote trust (user -> retrieval/tool), never promote it.
+    x_source: Literal["user", "tool", "retrieval"] | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -48,10 +74,146 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     temperature: float = Field(0.7, ge=0, le=2)
     max_tokens: int | None = Field(default=None, ge=1)
+    # OpenAI-compatible passthrough fields.
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | dict[str, Any] | None = None
+    parallel_tool_calls: bool | None = None
+    response_format: dict[str, Any] | None = None
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    stop: str | list[str] | None = None
+    seed: int | None = None
+    presence_penalty: float | None = Field(default=None, ge=-2, le=2)
+    frequency_penalty: float | None = Field(default=None, ge=-2, le=2)
+    user: str | None = None
 
 
 def _flatten(messages: list[ChatMessage]) -> str:
-    return "\n".join(f"{item.role}: {item.content or ''}" for item in messages)
+    return "\n".join(
+        f"{item.role}: {content_text(item.content)}" for item in messages
+    )
+
+
+def _upstream_messages(
+    payload: ChatCompletionRequest,
+) -> list[dict[str, Any]]:
+    """Serialize messages for upstream; gateway-only fields never leave."""
+    return [
+        item.model_dump(exclude_none=True, exclude={"x_source"})
+        for item in payload.messages
+    ]
+
+
+def _upstream_params(
+    payload: ChatCompletionRequest, max_tokens: int
+) -> dict[str, Any]:
+    """Build upstream kwargs, omitting unset optionals for test/proxy compat."""
+    params: dict[str, Any] = {
+        "temperature": payload.temperature,
+        "max_tokens": max_tokens,
+    }
+    extra: dict[str, Any] = {}
+    for name in (
+        "top_p",
+        "stop",
+        "seed",
+        "presence_penalty",
+        "frequency_penalty",
+        "user",
+    ):
+        value = getattr(payload, name)
+        if value is not None:
+            extra[name] = value
+    if payload.tools:
+        params["tools"] = payload.tools
+        if payload.tool_choice is not None:
+            params["tool_choice"] = payload.tool_choice
+        if payload.parallel_tool_calls is not None:
+            extra["parallel_tool_calls"] = payload.parallel_tool_calls
+    if payload.response_format is not None:
+        params["response_format"] = payload.response_format
+    if extra:
+        params["extra"] = extra
+    return params
+
+
+def _merge_tool_delta(
+    acc: dict[int, dict[str, Any]], data: dict[str, Any]
+) -> None:
+    """Accumulate streamed tool_call deltas into complete calls."""
+    try:
+        index = int(data.get("index", 0))
+    except (TypeError, ValueError):
+        index = 0
+    entry = acc.setdefault(
+        index,
+        {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+    )
+    if data.get("id"):
+        entry["id"] = str(data["id"])
+    if data.get("type"):
+        entry["type"] = str(data["type"])
+    if data.get("name"):
+        entry["function"]["name"] += str(data["name"])
+    if data.get("arguments"):
+        entry["function"]["arguments"] += str(data["arguments"])
+
+
+def _finalize_tool_calls(
+    acc: dict[int, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+    for index in sorted(acc):
+        entry = acc[index]
+        if not entry["id"]:
+            entry["id"] = f"call_gw_{index}"
+        if not entry["type"]:
+            entry["type"] = "function"
+        calls.append(entry)
+    return calls
+
+
+def _check_tool_calls(
+    policy: ToolPolicy | None,
+    calls: list[dict[str, Any]],
+    *,
+    store: Store | None = None,
+    approval_token: str = "",
+) -> tuple[ToolDecision | None, list[str]]:
+    """Return (first non-allow decision or None, tools approved by token)."""
+    if policy is None:
+        return None, []
+    approved: list[str] = []
+    for call in calls:
+        function = call.get("function") or {}
+        name = str(function.get("name") or "")
+        arguments = str(function.get("arguments") or "")
+        decision = policy.decide(name, arguments)
+        if decision.action == "allow":
+            continue
+        if (
+            decision.action == "review"
+            and approval_token
+            and store is not None
+            and store.consume_approval(approval_token, name)
+        ):
+            approved.append(name)
+            continue
+        return decision, approved
+    return None, approved
+
+
+def _tool_error(decision: ToolDecision) -> JSONResponse:
+    if decision.action == "block":
+        return _error(
+            400,
+            f"tool call blocked: {decision.reason}",
+            code="tool_blocked",
+        )
+    return _error(
+        403,
+        f"tool call requires approval: {decision.reason}",
+        code="tool_approval_required",
+    )
 
 
 def _empty_usage() -> dict[str, int]:
@@ -179,6 +341,7 @@ def create_app(
     store: Store | None = None,
     upstream: Upstream | None = None,
     judge: Judge | None = None,
+    tool_policy: ToolPolicy | None = None,
 ) -> FastAPI:
     gs = gateway_settings or get_gateway_settings()
     app_settings = app_settings or get_app_settings()
@@ -196,6 +359,8 @@ def create_app(
     store.init()
     upstream = upstream or Upstream(app_settings)
     judge = judge or _build_judge(gs, app_settings)
+    if tool_policy is None and gs.tool_policy_path:
+        tool_policy = ToolPolicy.from_file(gs.tool_policy_path)
 
     app = FastAPI(
         title="Aegis LLM Gateway",
@@ -207,6 +372,7 @@ def create_app(
     app.state.store = store
     app.state.upstream = upstream
     app.state.judge = judge
+    app.state.tool_policy = tool_policy
 
     def audit(
         *,
@@ -452,10 +618,12 @@ def create_app(
                 code="quota_exceeded",
             )
 
-        findings = scan_input(prompt_text)
-        if has_block(findings):
+        sourced = scan_segments(segment_messages(payload.messages))
+        findings = [item.finding for item in sourced]
+        if has_blocking(sourced):
             store.add_usage(key.id, blocked=True)
-            flags = summarize(findings)
+            flags = summarize_sourced(sourced)
+            origins = ",".join(blocking_origins(sourced))
             audit(
                 request_id=request_id,
                 key=key,
@@ -465,13 +633,50 @@ def create_app(
                 started=started,
                 prompt_text=prompt_text,
                 input_findings=findings,
-                reason=f"input guard blocked: {flags}",
+                reason=f"input guard blocked: {flags} at {origins}",
                 stream=payload.stream,
             )
             return _error(
                 400,
                 f"request blocked by input guard: {flags}",
                 code="security_blocked",
+            )
+
+        definition_findings = scan_tool_definitions(payload.tools or [])
+        blocked_definitions = blocking_definition_findings(
+            definition_findings
+        )
+        if blocked_definitions:
+            store.add_usage(key.id, blocked=True)
+            tools_hit = sorted({item.tool for item in blocked_definitions})
+            fields_hit = sorted(
+                {item.field for item in blocked_definitions}
+            )
+            audit(
+                request_id=request_id,
+                key=key,
+                request=request,
+                status="tool_definition_blocked",
+                http_status=400,
+                started=started,
+                prompt_text=prompt_text,
+                input_findings=[
+                    *findings,
+                    *(item.finding for item in definition_findings),
+                ],
+                reason=(
+                    "tool definition blocked: "
+                    + ",".join(tools_hit)
+                    + " ("
+                    + ",".join(fields_hit)
+                    + ")"
+                )[:300],
+                stream=payload.stream,
+            )
+            return _error(
+                400,
+                f"tool definition blocked: {', '.join(tools_hit)}",
+                code="tool_definition_blocked",
             )
 
         judge_note = ""
@@ -500,6 +705,10 @@ def create_app(
                     code="security_blocked",
                 )
 
+        approval_token = (
+            request.headers.get("x-tool-approval") or ""
+        ).strip()
+
         if payload.stream:
             return _stream_response(
                 payload=payload,
@@ -511,6 +720,7 @@ def create_app(
                 request_id=request_id,
                 started=started,
                 max_tokens=max_tokens,
+                approval_token=approval_token,
             )
 
         return await _complete_response(
@@ -523,6 +733,7 @@ def create_app(
             request_id=request_id,
             started=started,
             max_tokens=max_tokens,
+            approval_token=approval_token,
         )
 
     async def _complete_response(
@@ -536,20 +747,25 @@ def create_app(
         started: float,
         max_tokens: int,
         judge_note: str = "",
+        approval_token: str = "",
     ) -> JSONResponse:
         text_parts: list[str] = []
+        tool_acc: dict[int, dict[str, Any]] = {}
         usage = _empty_usage()
+        upstream_finish: str | None = None
 
         try:
             async for event in upstream.stream(
-                [item.model_dump(exclude_none=True) for item in payload.messages],
-                temperature=payload.temperature,
-                max_tokens=max_tokens,
+                _upstream_messages(payload),
+                **_upstream_params(payload, max_tokens),
             ):
                 if event.type == "delta":
                     text_parts.append(event.text)
+                elif event.type == "tool_delta":
+                    _merge_tool_delta(tool_acc, event.data)
                 elif event.type == "done":
                     usage = _normalize_usage(event.data.get("usage"))
+                    upstream_finish = event.data.get("finish_reason")
         except (UpstreamError, RuntimeError) as exc:
             audit(
                 request_id=request_id,
@@ -567,6 +783,41 @@ def create_app(
                 error_type="upstream_error",
                 code="upstream_error",
             )
+
+        tool_calls = _finalize_tool_calls(tool_acc)
+        decision, approved_tools = _check_tool_calls(
+            tool_policy,
+            tool_calls,
+            store=store,
+            approval_token=approval_token,
+        )
+        if approved_tools:
+            note = "approval:used:" + ",".join(approved_tools)
+            judge_note = f"{judge_note} {note}".strip() if judge_note else note
+        if decision is not None and decision.action != "allow":
+            store.add_usage(
+                key.id,
+                prompt_tokens=usage["prompt_tokens"],
+                completion_tokens=usage["completion_tokens"],
+                blocked=True,
+            )
+            audit(
+                request_id=request_id,
+                key=key,
+                request=request,
+                status=(
+                    "tool_blocked"
+                    if decision.action == "block"
+                    else "tool_review"
+                ),
+                http_status=400 if decision.action == "block" else 403,
+                started=started,
+                prompt_text=prompt_text,
+                input_findings=input_findings,
+                reason=f"tool:{decision.code}:{decision.reason}"[:300],
+                usage=usage,
+            )
+            return _tool_error(decision)
 
         safe_text, output_findings = redact_text(
             "".join(text_parts), canary=gs.canary
@@ -596,6 +847,14 @@ def create_app(
             usage=usage,
         )
 
+        message: dict[str, Any] = {"role": "assistant", "content": safe_text}
+        if tool_calls:
+            message["content"] = safe_text or None
+            message["tool_calls"] = tool_calls
+        finish_reason = (
+            "tool_calls" if tool_calls else (upstream_finish or "stop")
+        )
+
         body = {
             "id": "chatcmpl-" + uuid.uuid4().hex,
             "object": "chat.completion",
@@ -604,8 +863,8 @@ def create_app(
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": safe_text},
-                    "finish_reason": "stop",
+                    "message": message,
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": usage,
@@ -631,6 +890,7 @@ def create_app(
         started: float,
         max_tokens: int,
         judge_note: str = "",
+        approval_token: str = "",
     ) -> StreamingResponse:
         completion_id = "chatcmpl-" + uuid.uuid4().hex
         created = int(time.time())
@@ -643,6 +903,8 @@ def create_app(
         state = {"status": "ok", "finished": False, "reason": judge_note}
 
         async def generate():
+            tool_acc: dict[int, dict[str, Any]] = {}
+            upstream_finish: str | None = None
             try:
                 yield _chunk(
                     completion_id,
@@ -652,9 +914,8 @@ def create_app(
                     None,
                 )
                 async for event in upstream.stream(
-                    [item.model_dump(exclude_none=True) for item in payload.messages],
-                    temperature=payload.temperature,
-                    max_tokens=max_tokens,
+                    _upstream_messages(payload),
+                    **_upstream_params(payload, max_tokens),
                 ):
                     if event.type == "delta":
                         safe = redactor.feed(event.text)
@@ -666,8 +927,11 @@ def create_app(
                                 {"content": safe},
                                 None,
                             )
+                    elif event.type == "tool_delta":
+                        _merge_tool_delta(tool_acc, event.data)
                     elif event.type == "done":
                         usage.update(_normalize_usage(event.data.get("usage")))
+                        upstream_finish = event.data.get("finish_reason")
 
                 tail = redactor.flush()
                 if tail:
@@ -682,12 +946,63 @@ def create_app(
                 if has_block(redactor.findings):
                     state["status"] = "masked"
 
+                tool_calls = _finalize_tool_calls(tool_acc)
+                decision, approved_tools = _check_tool_calls(
+                    tool_policy,
+                    tool_calls,
+                    store=store,
+                    approval_token=approval_token,
+                )
+                if approved_tools:
+                    note = "approval:used:" + ",".join(approved_tools)
+                    state["reason"] = (
+                        f"{state['reason']} {note}".strip()
+                        if state["reason"]
+                        else note
+                    )
+                if decision is not None and decision.action != "allow":
+                    state["status"] = (
+                        "tool_blocked"
+                        if decision.action == "block"
+                        else "tool_review"
+                    )
+                    state["reason"] = (
+                        f"tool:{decision.code}:{decision.reason}"[:300]
+                    )
+                    state["finished"] = True
+                    error_body = {
+                        "error": {
+                            "message": f"tool call rejected: {decision.reason}",
+                            "type": "invalid_request_error",
+                            "code": (
+                                "tool_blocked"
+                                if decision.action == "block"
+                                else "tool_approval_required"
+                            ),
+                        }
+                    }
+                    yield f"data: {json.dumps(error_body, ensure_ascii=False)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+
+                for index, call in enumerate(tool_calls):
+                    yield _chunk(
+                        completion_id,
+                        created,
+                        model,
+                        {"tool_calls": [{"index": index, **call}]},
+                        None,
+                    )
+
+                finish_reason = (
+                    "tool_calls" if tool_calls else (upstream_finish or "stop")
+                )
                 yield _chunk(
                     completion_id,
                     created,
                     model,
                     {},
-                    "stop",
+                    finish_reason,
                     usage=usage,
                     x_gateway={
                         "request_id": request_id,

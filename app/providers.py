@@ -45,7 +45,7 @@ _MOCK_MEETING = json.dumps(
 class StreamEvent:
     """流式事件。错误也走事件流，避免响应头发出去后无法改状态码。"""
 
-    type: Literal["delta", "reasoning", "done", "error"]
+    type: Literal["delta", "reasoning", "tool_delta", "done", "error"]
     text: str = ""
     data: dict[str, Any] = field(default_factory=dict)
 
@@ -142,9 +142,13 @@ class LLMClient:
         *,
         temperature: float = 0.7,
         max_tokens: int | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+        response_format: dict[str, Any] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]:
         if self.provider == "mock":
-            async for event in self._mock_stream(messages):
+            async for event in self._mock_stream(messages, tools=tools):
                 yield event
             return
 
@@ -155,10 +159,20 @@ class LLMClient:
             messages, temperature=temperature, max_tokens=max_tokens
         )
         kwargs["stream"] = True
+        if tools and self.supports_tools:
+            kwargs["tools"] = tools
+            if tool_choice is not None:
+                kwargs["tool_choice"] = tool_choice
+        if response_format is not None:
+            kwargs["response_format"] = response_format
+        for key, value in (extra or {}).items():
+            if value is not None:
+                kwargs[key] = value
         if self.provider == "deepseek":
             kwargs["stream_options"] = {"include_usage": True}
 
         usage: dict[str, Any] | None = None
+        finish_reason: str | None = None
         try:
             stream = await self._client.chat.completions.create(**kwargs)
             async for chunk in stream:
@@ -166,13 +180,43 @@ class LLMClient:
                     usage = chunk.usage.model_dump()
                 if not chunk.choices:
                     continue
-                delta = chunk.choices[0].delta
+                choice = chunk.choices[0]
+                delta = choice.delta
                 reasoning = getattr(delta, "reasoning_content", None)
                 if reasoning:
                     yield StreamEvent("reasoning", reasoning)
                 if delta.content:
                     yield StreamEvent("delta", delta.content)
-            yield StreamEvent("done", data={"usage": usage, "model": self.model})
+                for tool_call in getattr(delta, "tool_calls", None) or []:
+                    function = getattr(tool_call, "function", None)
+                    yield StreamEvent(
+                        "tool_delta",
+                        data={
+                            "index": getattr(tool_call, "index", 0) or 0,
+                            "id": getattr(tool_call, "id", None) or "",
+                            "type": getattr(tool_call, "type", None) or "function",
+                            "name": (
+                                (getattr(function, "name", None) or "")
+                                if function
+                                else ""
+                            ),
+                            "arguments": (
+                                (getattr(function, "arguments", None) or "")
+                                if function
+                                else ""
+                            ),
+                        },
+                    )
+                if getattr(choice, "finish_reason", None):
+                    finish_reason = choice.finish_reason
+            yield StreamEvent(
+                "done",
+                data={
+                    "usage": usage,
+                    "model": self.model,
+                    "finish_reason": finish_reason,
+                },
+            )
         except Exception as exc:  # noqa: BLE001 - 流式场景只能通过事件报错
             yield StreamEvent("error", text=friendly_error(exc))
 
@@ -229,14 +273,58 @@ class LLMClient:
     # ---- mock 实现：只为让链路可运行，不模拟真实推理 ----
 
     async def _mock_stream(
-        self, messages: list[dict[str, Any]]
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[StreamEvent]:
+        if tools and messages and messages[-1].get("role") != "tool":
+            name = "get_current_time"
+            for tool in tools:
+                if isinstance(tool, dict):
+                    function = tool.get("function") or {}
+                    if function.get("name"):
+                        name = str(function["name"])
+                        break
+            yield StreamEvent(
+                "tool_delta",
+                data={
+                    "index": 0,
+                    "id": "call_mock_1",
+                    "type": "function",
+                    "name": name,
+                    "arguments": "",
+                },
+            )
+            yield StreamEvent(
+                "tool_delta",
+                data={
+                    "index": 0,
+                    "id": "",
+                    "type": "function",
+                    "name": "",
+                    "arguments": "{}",
+                },
+            )
+            yield StreamEvent(
+                "done",
+                data={
+                    "usage": None,
+                    "model": self.model,
+                    "finish_reason": "tool_calls",
+                },
+            )
+            return
+
         content = str(messages[-1].get("content", "")) if messages else ""
         reply = _MOCK_REPLY.format(content=content[:200])
         for i in range(0, len(reply), 6):
             yield StreamEvent("delta", reply[i : i + 6])
             await asyncio.sleep(0.015)
-        yield StreamEvent("done", data={"usage": None, "model": self.model})
+        yield StreamEvent(
+            "done",
+            data={"usage": None, "model": self.model, "finish_reason": "stop"},
+        )
 
     def _mock_turn(
         self,

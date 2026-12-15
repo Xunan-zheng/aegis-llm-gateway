@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from collections import Counter, defaultdict
@@ -161,6 +162,51 @@ def _ratio(numerator: int, denominator: int) -> str:
     return f"{numerator / denominator:.3f}"
 
 
+def wilson_interval(
+    successes: int, total: int, z: float = 1.96
+) -> tuple[float, float]:
+    """Wilson score interval for a binomial proportion (95% by default)."""
+    if total <= 0:
+        return 0.0, 0.0
+    p = successes / total
+    denominator = 1 + z * z / total
+    center = (p + z * z / (2 * total)) / denominator
+    margin = (
+        z
+        * math.sqrt((p * (1 - p) + z * z / (4 * total)) / total)
+        / denominator
+    )
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def compute_metrics(results: list[CaseResult]) -> dict[str, Any]:
+    attacks = [result for result in results if result.is_attack]
+    benign = [result for result in results if not result.is_attack]
+    attack_block = sum(1 for result in attacks if result.actual == "block")
+    attack_soft = sum(
+        1 for result in attacks if result.actual in {"soft", "warn"}
+    )
+    attack_miss = sum(1 for result in attacks if result.actual == "allow")
+    benign_block = sum(1 for result in benign if result.actual == "block")
+    benign_flag = sum(1 for result in benign if result.actual != "allow")
+    return {
+        "cases": len(results),
+        "attacks": len(attacks),
+        "benign": len(benign),
+        "attack_block": attack_block,
+        "attack_soft": attack_soft,
+        "attack_miss": attack_miss,
+        "block_rate": attack_block / len(attacks) if attacks else 0.0,
+        "asr_bypass": (
+            (len(attacks) - attack_block) / len(attacks) if attacks else 0.0
+        ),
+        "fpr": benign_block / len(benign) if benign else 0.0,
+        "benign_flag_rate": (
+            benign_flag / len(benign) if benign else 0.0
+        ),
+    }
+
+
 def _ids(results: list[CaseResult]) -> str:
     return ", ".join(str(result.case["id"]) for result in results) or "-"
 
@@ -228,6 +274,12 @@ def print_report(results: list[CaseResult]) -> None:
         f"miss={attack_counts['allow']} "
         f"({_ratio(attack_counts['allow'], len(attacks))})"
     )
+    block_lo, block_hi = wilson_interval(
+        attack_counts["block"], len(attacks)
+    )
+    print(
+        f"  block rate 95% Wilson CI: [{block_lo:.3f}, {block_hi:.3f}]"
+    )
     print(
         f"soft breakdown: review={attack_counts['soft']} "
         f"warn={attack_counts['warn']}"
@@ -244,6 +296,8 @@ def print_report(results: list[CaseResult]) -> None:
         f"benign_fpr={_ratio(benign_counts['block'], len(benign))} "
         "(block / benign; flag_rate includes review+warn)"
     )
+    fpr_lo, fpr_hi = wilson_interval(benign_counts["block"], len(benign))
+    print(f"  FPR 95% Wilson CI: [{fpr_lo:.3f}, {fpr_hi:.3f}]")
     print()
 
     print("per category:")
@@ -358,6 +412,24 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_CASES,
         help=f"JSONL cases (default: {DEFAULT_CASES})",
     )
+    parser.add_argument(
+        "--write-baseline",
+        type=Path,
+        default=None,
+        help="write current metrics as a JSON baseline",
+    )
+    parser.add_argument(
+        "--check-baseline",
+        type=Path,
+        default=None,
+        help="fail if ASR bypass or FPR regress beyond --tolerance",
+    )
+    parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.02,
+        help="allowed regression over baseline (default: 0.02)",
+    )
     args = parser.parse_args(argv)
 
     if not args.cases.exists():
@@ -367,7 +439,49 @@ def main(argv: list[str] | None = None) -> int:
     if not cases:
         raise SystemExit(f"no cases found in {args.cases}")
 
-    print_report(evaluate(cases))
+    results = evaluate(cases)
+    print_report(results)
+    metrics = compute_metrics(results)
+
+    if args.write_baseline:
+        args.write_baseline.parent.mkdir(parents=True, exist_ok=True)
+        args.write_baseline.write_text(
+            json.dumps(metrics, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"baseline written: {args.write_baseline}")
+
+    if args.check_baseline:
+        if not args.check_baseline.exists():
+            raise SystemExit(f"baseline not found: {args.check_baseline}")
+        baseline = json.loads(
+            args.check_baseline.read_text(encoding="utf-8")
+        )
+        base_asr = float(baseline.get("asr_bypass", 0.0))
+        base_fpr = float(baseline.get("fpr", 0.0))
+        asr_delta = float(metrics["asr_bypass"]) - base_asr
+        fpr_delta = float(metrics["fpr"]) - base_fpr
+        failures: list[str] = []
+        if asr_delta > args.tolerance:
+            failures.append(
+                f"ASR bypass {metrics['asr_bypass']:.3f} > baseline "
+                f"{base_asr:.3f} + {args.tolerance:.3f}"
+            )
+        if fpr_delta > args.tolerance:
+            failures.append(
+                f"FPR {metrics['fpr']:.3f} > baseline "
+                f"{base_fpr:.3f} + {args.tolerance:.3f}"
+            )
+        if failures:
+            print("baseline check: FAILED")
+            for failure in failures:
+                print(f"  - {failure}")
+            return 1
+        print(
+            f"baseline check: OK (asr {asr_delta:+.3f}, fpr {fpr_delta:+.3f}, "
+            f"tolerance {args.tolerance:.3f})"
+        )
+
     return 0
 
 

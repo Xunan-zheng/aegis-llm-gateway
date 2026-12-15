@@ -6,6 +6,7 @@ Usage:
     python -m gateway.admin list-keys
     python -m gateway.admin revoke-key --name demo
     python -m gateway.admin usage
+    python -m gateway.admin approve --tool delete_file --ttl 300
 """
 
 from __future__ import annotations
@@ -54,6 +55,14 @@ def main(argv: list[str] | None = None) -> None:
     usage = subparsers.add_parser("usage", help="show aggregated usage")
     usage.add_argument("--day", default=None, help="YYYY-MM-DD, defaults to today")
 
+    approve = subparsers.add_parser(
+        "approve", help="issue a one-time tool approval token"
+    )
+    approve.add_argument("--tool", required=True, help="tool name to approve")
+    approve.add_argument(
+        "--ttl", type=int, default=300, help="validity in seconds"
+    )
+
     args = parser.parse_args(argv)
     store = _build_store(args)
 
@@ -88,6 +97,12 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "usage":
         summary = store.usage_summary(args.day)
         print(json.dumps(asdict(summary), ensure_ascii=False, indent=2))
+        return
+
+    if args.command == "approve":
+        token, _ = store.create_approval(args.tool, args.ttl)
+        print(f"approval token for {args.tool} (valid {args.ttl}s, shown once):")
+        print(token)
         return
 
 

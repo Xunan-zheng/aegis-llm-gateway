@@ -12,6 +12,7 @@ import hmac
 import secrets
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -64,6 +65,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_status ON audit_log(status);
+
+CREATE TABLE IF NOT EXISTS tool_approvals (
+    token_hash TEXT PRIMARY KEY,
+    tool_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    used_at TEXT
+);
 """
 
 
@@ -404,6 +413,74 @@ class Store:
                     max(0, int(body_bytes or 0)),
                 ),
             )
+
+    # ---- tool approvals ------------------------------------------------
+
+    def create_approval(
+        self, tool_name: str, ttl_seconds: int = 300
+    ) -> tuple[str, float]:
+        """Issue a one-time approval token bound to one tool name."""
+        name = tool_name.strip()
+        if not name:
+            raise ValueError("tool_name is required")
+        if ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be > 0")
+
+        token = "appr_" + secrets.token_urlsafe(24)
+        expires_at = time.time() + ttl_seconds
+        with self._lock, closing(self._connect()) as connection:
+            connection.execute(
+                """
+                INSERT INTO tool_approvals
+                    (token_hash, tool_name, created_at, expires_at, used_at)
+                VALUES (?, ?, ?, ?, NULL)
+                """,
+                (hash_key(token), name, _utc_now(), expires_at),
+            )
+        return token, expires_at
+
+    def consume_approval(self, token: str, tool_name: str) -> bool:
+        """Atomically consume a token if it matches the tool and is unused."""
+        value = (token or "").strip()
+        name = (tool_name or "").strip()
+        if not value or not name:
+            return False
+
+        token_hash = hash_key(value)
+        now = time.time()
+        with self._lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    """
+                    SELECT tool_name, expires_at, used_at
+                    FROM tool_approvals WHERE token_hash = ?
+                    """,
+                    (token_hash,),
+                ).fetchone()
+                if (
+                    row is None
+                    or row["used_at"] is not None
+                    or float(row["expires_at"]) < now
+                    or str(row["tool_name"]) != name
+                ):
+                    connection.execute("ROLLBACK")
+                    return False
+                cursor = connection.execute(
+                    """
+                    UPDATE tool_approvals SET used_at = ?
+                    WHERE token_hash = ? AND used_at IS NULL
+                    """,
+                    (_utc_now(), token_hash),
+                )
+                if cursor.rowcount != 1:
+                    connection.execute("ROLLBACK")
+                    return False
+                connection.execute("COMMIT")
+                return True
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
 
     def recent_audits(self, limit: int = 20) -> list[dict[str, object]]:
         with self._lock, closing(self._connect()) as connection:
