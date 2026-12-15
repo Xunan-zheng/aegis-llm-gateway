@@ -106,7 +106,8 @@ OpenAI-compatible SSE or JSON
 
 ## 后续迭代
 
-- 已完成：规则 + NFKC/零宽/base64 归一化、流式脱敏边界、红队 dev/holdout。
+- 已完成：规则 + NFKC/零宽/base64 归一化、流式脱敏边界、来源分级、工具调用护栏
+  （含工具定义扫描与一次性审批 token）、红队 dev/holdout/stress + 回归门禁。
 - W4：判官原型已接（默认关闭）；复核队列、控制台、指标、压测、vLLM provider。
-- W5：Agent 工具护栏、RAG 间接注入。
+- W5：RAG 文档投毒检测、同形字/leet/tag/ROT13 归一化视图。
 - W6：软著材料、演示视频、论文实验。
