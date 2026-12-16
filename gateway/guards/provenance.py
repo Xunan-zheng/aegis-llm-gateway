@@ -39,6 +39,9 @@ class Segment:
     sha256: str
     # False for non-text content parts (image_url, input_audio, file).
     scannable: bool = True
+    # Position in the original message list, used to rewrite quarantined text.
+    message_index: int = -1
+    part_index: int = -1
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,8 @@ class SourcedFinding:
     finding: Finding
     trust: Trust
     origin: str
+    message_index: int = -1
+    part_index: int = -1
 
 
 _ROLE_TO_TRUST: dict[str, Trust] = {
@@ -137,7 +142,15 @@ def _message_segments(index: int, message: Any) -> list[Segment]:
         return []
 
     if isinstance(content, str):
-        return [Segment(content, trust, origin_base, _sha256(content))]
+        return [
+            Segment(
+                content,
+                trust,
+                origin_base,
+                _sha256(content),
+                message_index=index,
+            )
+        ]
 
     if isinstance(content, (list, tuple)):
         segments: list[Segment] = []
@@ -145,23 +158,55 @@ def _message_segments(index: int, message: Any) -> list[Segment]:
             origin = f"{origin_base}[part:{part_index}]"
             if isinstance(part, str):
                 if part:
-                    segments.append(Segment(part, trust, origin, _sha256(part)))
+                    segments.append(
+                        Segment(
+                            part,
+                            trust,
+                            origin,
+                            _sha256(part),
+                            message_index=index,
+                            part_index=part_index,
+                        )
+                    )
                 continue
             if _get(part, "type") == "text":
                 text = _get(part, "text") or ""
                 if text:
                     segments.append(
-                        Segment(str(text), trust, origin, _sha256(str(text)))
+                        Segment(
+                            str(text),
+                            trust,
+                            origin,
+                            _sha256(str(text)),
+                            message_index=index,
+                            part_index=part_index,
+                        )
                     )
                 continue
             # image_url / input_audio / file: recorded but not text-scannable.
             segments.append(
-                Segment("", trust, origin, _part_sha256(part), scannable=False)
+                Segment(
+                    "",
+                    trust,
+                    origin,
+                    _part_sha256(part),
+                    scannable=False,
+                    message_index=index,
+                    part_index=part_index,
+                )
             )
         return segments
 
     text = str(content)
-    return [Segment(text, trust, origin_base, _sha256(text))]
+    return [
+        Segment(
+            text,
+            trust,
+            origin_base,
+            _sha256(text),
+            message_index=index,
+        )
+    ]
 
 
 def segment_messages(messages: Sequence[Any]) -> list[Segment]:
@@ -201,7 +246,13 @@ def scan_segments(segments: Iterable[Segment]) -> list[SourcedFinding]:
             if adjusted is None:
                 continue
             results.append(
-                SourcedFinding(adjusted, segment.trust, segment.origin)
+                SourcedFinding(
+                    adjusted,
+                    segment.trust,
+                    segment.origin,
+                    segment.message_index,
+                    segment.part_index,
+                )
             )
     return results
 

@@ -16,7 +16,7 @@
 ```bash
 uv sync
 cp .env.example .env          # 默认 LLM_PROVIDER=mock
-uv run pytest -q              # 228 个离线测试
+uv run pytest -q              # 241 个离线测试
 ```
 
 ### 1. 应用实验台
@@ -90,7 +90,7 @@ curl -N http://127.0.0.1:8001/v1/chat/completions \
 | LLM 复核 | 🧪 | mock/LLM judge 原型已接；默认关闭，W4 完善复核队列 |
 | 控制台 / 指标 | ⏳ | 拦截分类、延迟、成本看板 |
 | 工具护栏 | ✅ | 白名单、JSON Schema 校验、风险分级（read/write/destructive/external）、外链 host 白名单、参数外泄检查、工具定义扫描（tool poisoning）、一次性审批 token |
-| RAG 间接注入 | ⏳ | 检索片段扫描、文档投毒检测 |
+| RAG 间接注入 | ✅ | 检索片段（`x_source=retrieval`）命中拦截规则时以占位符隔离并继续转发；`x_doc_id` + `x_chunk_index` 做块哈希固定，内容变化触发 `doc_drift` 隔离；`GATEWAY_QUARANTINE_RETRIEVAL=false` 可恢复硬阻断 |
 
 ## 红队评测
 
@@ -193,6 +193,33 @@ python -m gateway.admin approve --tool delete_file --ttl 300
 token 只存 SHA-256、绑定工具名、带 TTL、只能消费一次；拿错工具去用不会消耗 token。
 目前由管理员通过 CLI 签发，没有图形化审批队列。
 
+## 检索片段隔离与文档漂移（W6）
+
+RAG 应用把检索到的文档片段发给网关时，用 `x_source=retrieval` 标记来源，可再带
+`x_doc_id` 和 `x_chunk_index`：
+
+```json
+{
+  "role": "user",
+  "content": "……检索片段……",
+  "x_source": "retrieval",
+  "x_doc_id": "policy-2026",
+  "x_chunk_index": 0
+}
+```
+
+行为：
+
+- 检索片段命中 block 级规则时，网关**不阻断整单**，而是把该片段替换为
+  `[retrieved content quarantined: <rules>]` 后继续转发
+  （`GATEWAY_QUARANTINE_RETRIEVAL=true`，默认）；设 `false` 恢复整单 400。
+- 带 `x_doc_id` + `x_chunk_index` 时记录首次见到的块哈希；同一块内容再次出现但哈希
+  变化 → 文档漂移（`doc_drift:<doc_id>`），同样隔离该片段。
+- 响应头 `X-Gateway-Quarantined: <count>`；响应体 `x_gateway.quarantined` 给出具体
+  位置与原因；审计 `status=quarantined`，`reason` 带 `quarantine:...`。
+- 用户消息与工具结果（`role=tool`）仍按原策略硬阻断；`x_source` / `x_doc_id` /
+  `x_chunk_index` 不会透传给上游。
+
 ## 架构
 
 ```
@@ -251,7 +278,7 @@ scripts/
 docs/
   architecture.md           架构、威胁模型、路线图
   evaluation.md             评测方法、结果、残余风险
-tests/                      228 个离线测试
+tests/                      241 个离线测试
 ```
 
 ## 设计取舍
@@ -316,7 +343,7 @@ uv run pytest -q
 uv run ruff check .
 ```
 
-GitHub Actions 会跑 lint、228 个测试、四套评测的回归门禁和 Docker 构建。所有测试走 mock 上游，不需要
+GitHub Actions 会跑 lint、241 个测试、四套评测的回归门禁和 Docker 构建。所有测试走 mock 上游，不需要
 key，也不会产生模型费用。
 
 ## 安全声明

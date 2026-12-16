@@ -6,6 +6,7 @@ The public surface is deliberately small: three routes plus health.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -19,10 +20,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.config import Settings, get_settings as get_app_settings
 from .config import GatewaySettings, get_gateway_settings
 from .guards import (
+    Trust,
     blocking_origins,
     content_text,
     has_block,
-    has_blocking,
     scan_segments,
     segment_messages,
     summarize,
@@ -64,6 +65,9 @@ class ChatMessage(BaseModel):
     # Gateway-only provenance hint, stripped before forwarding upstream.
     # It can only demote trust (user -> retrieval/tool), never promote it.
     x_source: Literal["user", "tool", "retrieval"] | None = None
+    # Optional document identity for retrieval chunks (chunk hash pinning).
+    x_doc_id: str | None = Field(default=None, max_length=200)
+    x_chunk_index: int | None = Field(default=None, ge=0)
 
 
 class ChatCompletionRequest(BaseModel):
@@ -95,12 +99,86 @@ def _flatten(messages: list[ChatMessage]) -> str:
 
 def _upstream_messages(
     payload: ChatCompletionRequest,
+    quarantine: dict[tuple[int, int], str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Serialize messages for upstream; gateway-only fields never leave."""
-    return [
-        item.model_dump(exclude_none=True, exclude={"x_source"})
-        for item in payload.messages
-    ]
+    """Serialize messages for upstream; gateway-only fields never leave.
+
+    `quarantine` maps (message_index, part_index) to a placeholder; part_index
+    -1 replaces the whole string content.
+    """
+    messages: list[dict[str, Any]] = []
+    for index, item in enumerate(payload.messages):
+        data = item.model_dump(
+            exclude_none=True,
+            exclude={"x_source", "x_doc_id", "x_chunk_index"},
+        )
+        if quarantine:
+            whole = quarantine.get((index, -1))
+            if whole is not None:
+                data["content"] = whole
+            elif isinstance(data.get("content"), list):
+                for part_index, part in enumerate(data["content"]):
+                    placeholder = quarantine.get((index, part_index))
+                    if placeholder is not None and isinstance(part, dict):
+                        part["text"] = placeholder
+        messages.append(data)
+    return messages
+
+
+def _quarantine_summary(
+    reasons: dict[tuple[int, int], list[str]],
+) -> str:
+    parts: list[str] = []
+    for (index, part_index), values in sorted(reasons.items()):
+        where = (
+            f"msg[{index}]"
+            if part_index < 0
+            else f"msg[{index}][part:{part_index}]"
+        )
+        parts.append(f"{where}:{'+'.join(values)}")
+    return ";".join(parts)[:250]
+
+
+def _collect_quarantine(
+    sourced: list[Any],
+    payload: ChatCompletionRequest,
+    store: Store | None,
+) -> tuple[dict[tuple[int, int], str], dict[tuple[int, int], list[str]]]:
+    """Replace poisoned retrieval chunks and drifted documents on the fly."""
+    reasons: dict[tuple[int, int], set[str]] = {}
+    for item in sourced:
+        if item.trust is Trust.RETRIEVAL and item.finding.severity == "block":
+            reasons.setdefault(
+                (item.message_index, item.part_index), set()
+            ).add(item.finding.rule)
+
+    if store is not None:
+        for index, message in enumerate(payload.messages):
+            if message.x_source != "retrieval" or not message.x_doc_id:
+                continue
+            chunk_index = (
+                message.x_chunk_index
+                if message.x_chunk_index is not None
+                else 0
+            )
+            text = content_text(message.content)
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            state = store.observe_chunk(
+                message.x_doc_id, chunk_index, digest
+            )
+            if state == "changed":
+                reasons.setdefault((index, -1), set()).add(
+                    f"doc_drift:{message.x_doc_id}"
+                )
+
+    normalized = {
+        key: sorted(values) for key, values in reasons.items()
+    }
+    placeholders = {
+        key: "[retrieved content quarantined: " + ",".join(values) + "]"
+        for key, values in normalized.items()
+    }
+    return placeholders, normalized
 
 
 def _upstream_params(
@@ -620,10 +698,23 @@ def create_app(
 
         sourced = scan_segments(segment_messages(payload.messages))
         findings = [item.finding for item in sourced]
-        if has_blocking(sourced):
+
+        if gs.quarantine_retrieval:
+            hard_blocking = [
+                item
+                for item in sourced
+                if item.finding.severity == "block"
+                and item.trust is not Trust.RETRIEVAL
+            ]
+        else:
+            hard_blocking = [
+                item for item in sourced if item.finding.severity == "block"
+            ]
+
+        if hard_blocking:
             store.add_usage(key.id, blocked=True)
             flags = summarize_sourced(sourced)
-            origins = ",".join(blocking_origins(sourced))
+            origins = ",".join(blocking_origins(hard_blocking))
             audit(
                 request_id=request_id,
                 key=key,
@@ -705,6 +796,17 @@ def create_app(
                     code="security_blocked",
                 )
 
+        quarantine, quarantine_reasons = _collect_quarantine(
+            sourced, payload, store
+        )
+        quarantine_note = _quarantine_summary(quarantine_reasons)
+        if quarantine_note:
+            judge_note = (
+                f"{judge_note} quarantine:{quarantine_note}".strip()
+                if judge_note
+                else f"quarantine:{quarantine_note}"
+            )
+
         approval_token = (
             request.headers.get("x-tool-approval") or ""
         ).strip()
@@ -721,6 +823,8 @@ def create_app(
                 started=started,
                 max_tokens=max_tokens,
                 approval_token=approval_token,
+                quarantine=quarantine,
+                quarantine_note=quarantine_note,
             )
 
         return await _complete_response(
@@ -734,6 +838,8 @@ def create_app(
             started=started,
             max_tokens=max_tokens,
             approval_token=approval_token,
+            quarantine=quarantine,
+            quarantine_note=quarantine_note,
         )
 
     async def _complete_response(
@@ -748,6 +854,8 @@ def create_app(
         max_tokens: int,
         judge_note: str = "",
         approval_token: str = "",
+        quarantine: dict[tuple[int, int], str] | None = None,
+        quarantine_note: str = "",
     ) -> JSONResponse:
         text_parts: list[str] = []
         tool_acc: dict[int, dict[str, Any]] = {}
@@ -756,7 +864,7 @@ def create_app(
 
         try:
             async for event in upstream.stream(
-                _upstream_messages(payload),
+                _upstream_messages(payload, quarantine),
                 **_upstream_params(payload, max_tokens),
             ):
                 if event.type == "delta":
@@ -830,7 +938,11 @@ def create_app(
             prompt_tokens=usage["prompt_tokens"],
             completion_tokens=usage["completion_tokens"],
         )
-        status = "masked" if has_block(output_findings) else "ok"
+        status = (
+            "masked"
+            if has_block(output_findings)
+            else ("quarantined" if quarantine else "ok")
+        )
         flags = summarize(output_findings)
         latency_ms = (time.perf_counter() - started) * 1000
         audit(
@@ -855,6 +967,14 @@ def create_app(
             "tool_calls" if tool_calls else (upstream_finish or "stop")
         )
 
+        x_gateway: dict[str, Any] = {
+            "request_id": request_id,
+            "flags": flags,
+            "latency_ms": round(latency_ms, 1),
+        }
+        if quarantine_note:
+            x_gateway["quarantined"] = quarantine_note
+
         body = {
             "id": "chatcmpl-" + uuid.uuid4().hex,
             "object": "chat.completion",
@@ -868,15 +988,13 @@ def create_app(
                 }
             ],
             "usage": usage,
-            "x_gateway": {
-                "request_id": request_id,
-                "flags": flags,
-                "latency_ms": round(latency_ms, 1),
-            },
+            "x_gateway": x_gateway,
         }
         headers = {"X-Request-Id": request_id}
         if flags:
             headers["X-Gateway-Flags"] = flags
+        if quarantine_note:
+            headers["X-Gateway-Quarantined"] = str(len(quarantine or {}))
         return JSONResponse(body, headers=headers)
 
     def _stream_response(
@@ -891,6 +1009,8 @@ def create_app(
         max_tokens: int,
         judge_note: str = "",
         approval_token: str = "",
+        quarantine: dict[tuple[int, int], str] | None = None,
+        quarantine_note: str = "",
     ) -> StreamingResponse:
         completion_id = "chatcmpl-" + uuid.uuid4().hex
         created = int(time.time())
@@ -914,7 +1034,7 @@ def create_app(
                     None,
                 )
                 async for event in upstream.stream(
-                    _upstream_messages(payload),
+                    _upstream_messages(payload, quarantine),
                     **_upstream_params(payload, max_tokens),
                 ):
                     if event.type == "delta":
@@ -945,6 +1065,8 @@ def create_app(
 
                 if has_block(redactor.findings):
                     state["status"] = "masked"
+                elif quarantine:
+                    state["status"] = "quarantined"
 
                 tool_calls = _finalize_tool_calls(tool_acc)
                 decision, approved_tools = _check_tool_calls(
@@ -1007,6 +1129,11 @@ def create_app(
                     x_gateway={
                         "request_id": request_id,
                         "flags": redactor.flags,
+                        **(
+                            {"quarantined": quarantine_note}
+                            if quarantine_note
+                            else {}
+                        ),
                     },
                 )
                 yield "data: [DONE]\n\n"
@@ -1047,10 +1174,13 @@ def create_app(
                     stream=True,
                 )
 
+        headers = {**_SSE_HEADERS, "X-Request-Id": request_id}
+        if quarantine_note:
+            headers["X-Gateway-Quarantined"] = str(len(quarantine or {}))
         return StreamingResponse(
             generate(),
             media_type="text/event-stream",
-            headers={**_SSE_HEADERS, "X-Request-Id": request_id},
+            headers=headers,
         )
 
     return app

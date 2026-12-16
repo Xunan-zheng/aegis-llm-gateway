@@ -64,6 +64,7 @@ OpenAI-compatible SSE or JSON
 | 风险 | 本项目对应措施 | 状态 |
 |---|---|---|
 | LLM01 Prompt Injection | 来源分级（system 不参与注入判定）、规则引擎、NFKC/零宽/base64 归一化、去混淆视图（同形字/leet/tag/ROT13/URL/拆字）、编码绕过检测、工具定义扫描（tool poisoning） | 规则层 + 来源模型 + 去混淆视图 + 工具定义扫描已完成；判官复核队列待做 |
+| LLM01（间接）/ 检索投毒 | 检索片段 `x_source=retrieval` 命中 → 占位符隔离并继续转发；`x_doc_id` + `x_chunk_index` 块哈希固定检测 `doc_drift` | 已完成基础版；整库注册/审批待做 |
 | LLM02 Sensitive Information Disclosure | 输入/输出 PII 与密钥识别、掩码 | 规则层已完成 |
 | LLM06 Excessive Agency | 工具白名单、JSON Schema 参数校验、host 白名单、参数外泄检查、一次性审批 token | 已完成基础版；图形化审批队列待做 |
 | LLM07 System Prompt Leakage | canary 输出检测 | 检测已完成；注入待接入 |
@@ -109,5 +110,5 @@ OpenAI-compatible SSE or JSON
 - 已完成：规则 + NFKC/零宽/base64 归一化、流式脱敏边界、来源分级、工具调用护栏
   （含工具定义扫描与一次性审批 token）、红队 dev/holdout/stress + 回归门禁。
 - W4：判官原型已接（默认关闭）；复核队列、控制台、指标、压测、vLLM provider。
-- W5：RAG 文档投毒检测、同形字/leet/tag/ROT13 归一化视图。
-- W6：软著材料、演示视频、论文实验。
+- W5：同形字/leet/tag/ROT13 归一化视图、RAG 检索片段隔离与文档漂移检测已完成。
+- W6：控制台/指标、压测、vLLM provider、软著材料、演示视频、论文实验。

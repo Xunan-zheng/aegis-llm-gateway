@@ -37,6 +37,11 @@ class GatewaySettings(BaseSettings):
     # checks (tool calls pass through unchanged for backward compatibility).
     tool_policy_path: str = ""
 
+    # Retrieval segments that trigger a block-level finding are replaced with
+    # a placeholder instead of failing the whole request. Set to false to keep
+    # the old hard-block behavior.
+    quarantine_retrieval: bool = True
+
     max_input_chars: int = 20_000
     max_output_chars: int = 100_000
     max_tokens_cap: int = 8_192

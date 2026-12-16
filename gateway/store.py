@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS tool_approvals (
     expires_at REAL NOT NULL,
     used_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+    doc_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    PRIMARY KEY (doc_id, chunk_index)
+);
 """
 
 
@@ -413,6 +422,53 @@ class Store:
                     max(0, int(body_bytes or 0)),
                 ),
             )
+
+    # ---- retrieval document pinning ------------------------------------
+
+    def observe_chunk(
+        self, doc_id: str, chunk_index: int, sha256: str
+    ) -> str:
+        """Pin a retrieval chunk hash; returns 'new' | 'same' | 'changed'."""
+        doc = (doc_id or "").strip()[:200]
+        if not doc:
+            raise ValueError("doc_id is required")
+        chunk = int(chunk_index)
+        if chunk < 0:
+            raise ValueError("chunk_index must be >= 0")
+        now = _utc_now()
+        with self._lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    """
+                    SELECT sha256 FROM document_chunks
+                    WHERE doc_id = ? AND chunk_index = ?
+                    """,
+                    (doc, chunk),
+                ).fetchone()
+                if row is None:
+                    connection.execute(
+                        """
+                        INSERT INTO document_chunks
+                            (doc_id, chunk_index, sha256, first_seen, last_seen)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (doc, chunk, sha256, now, now),
+                    )
+                    connection.execute("COMMIT")
+                    return "new"
+                connection.execute(
+                    """
+                    UPDATE document_chunks SET last_seen = ?
+                    WHERE doc_id = ? AND chunk_index = ?
+                    """,
+                    (now, doc, chunk),
+                )
+                connection.execute("COMMIT")
+                return "same" if str(row["sha256"]) == sha256 else "changed"
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
 
     # ---- tool approvals ------------------------------------------------
 
