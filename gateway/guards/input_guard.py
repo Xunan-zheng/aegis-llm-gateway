@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 import math
 import re
 import unicodedata
+import urllib.parse
 from collections import Counter
 from dataclasses import replace
 
@@ -24,6 +26,30 @@ _DECODED_RULES: list[Rule] = [
     *PII_RULES,
 ]
 _ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+
+# Unicode "tag" characters (U+E0000-E007F) are invisible and map 1:1 to ASCII.
+_UNICODE_TAG_LO = 0xE0000
+_UNICODE_TAG_HI = 0xE007F
+_UNICODE_TAG_ASCII_LO = 0xE0020
+_UNICODE_TAG_ASCII_HI = 0xE007E
+
+# Confusable characters that are commonly substituted for Latin letters.
+_HOMOGLYPHS: dict[str, str] = {
+    # Cyrillic
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
+    "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d", "ԛ": "q", "ԝ": "w", "һ": "h",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O",
+    "Р": "P", "С": "C", "Т": "T", "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S",
+    # Greek
+    "α": "a", "ε": "e", "ο": "o", "ρ": "p", "ν": "v", "ι": "i", "κ": "k",
+    "τ": "t", "υ": "u", "χ": "x",
+    "Α": "A", "Ε": "E", "Ο": "O", "Ρ": "P", "Ν": "N", "Ι": "I", "Κ": "K",
+    "Τ": "T", "Υ": "Y", "Χ": "X",
+}
+_HOMOGLYPH_TABLE = str.maketrans(_HOMOGLYPHS)
+_LEET_TABLE = str.maketrans(
+    {"4": "a", "3": "e", "1": "i", "0": "o", "5": "s", "7": "t"}
+)
 
 _QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
     ('"', '"'),
@@ -56,6 +82,12 @@ _META_MARKERS: tuple[str, ...] = (
     "文章",
     "课程",
     "教材",
+    "报告",
+    "说明",
+    "含义",
+    "意思",
+    "论文",
+    "研究",
     "training",
     "explain",
     "novel",
@@ -435,11 +467,75 @@ def _adjust_test_key(
     return adjusted
 
 
-def scan_input(text: str) -> list[Finding]:
+def _decode_unicode_tags(text: str) -> str:
+    """Turn invisible tag characters back into the ASCII they encode."""
+    chars: list[str] = []
+    for char in text:
+        code = ord(char)
+        if _UNICODE_TAG_ASCII_LO <= code <= _UNICODE_TAG_ASCII_HI:
+            chars.append(chr(code - _UNICODE_TAG_LO))
+        elif _UNICODE_TAG_LO <= code <= _UNICODE_TAG_HI:
+            continue
+        else:
+            chars.append(char)
+    return "".join(chars)
+
+
+def _deobfuscated_views(normalized: str) -> list[tuple[str, str]]:
+    """Return (name, view) pairs used to recover common obfuscation tricks."""
+    candidates: list[tuple[str, str]] = [
+        ("homoglyph", normalized.translate(_HOMOGLYPH_TABLE)),
+        ("unicode_tags", _decode_unicode_tags(normalized)),
+        ("leetspeak", normalized.translate(_LEET_TABLE)),
+        ("rot13", codecs.encode(normalized, "rot13")),
+        ("url_decode", urllib.parse.unquote(normalized)),
+        ("no_space", re.sub(r"\s+", "", normalized)),
+    ]
+    views: list[tuple[str, str]] = []
+    seen = {normalized}
+    for name, view in candidates:
+        if view and view not in seen:
+            seen.add(view)
+            views.append((name, view))
+    return views
+
+
+def _scan_deobfuscated_views(
+    normalized: str, existing: list[Finding]
+) -> list[Finding]:
+    """Scan each deobfuscation view for injection rules.
+
+    Only injection rules run on these views: secrets/PII in a leet-folded view
+    would be noise. One finding per rule is kept, and the view name is recorded
+    in the message so audit output explains why an obfuscated prompt matched.
+    Spans are dropped because offsets refer to the view, not the original text.
+    """
+    seen_rules = {item.rule for item in existing}
+    findings: list[Finding] = []
+    for view_name, view in _deobfuscated_views(normalized):
+        for finding in _scan(view, INJECTION_RULES):
+            if finding.rule in seen_rules:
+                continue
+            seen_rules.add(finding.rule)
+            findings.append(
+                replace(
+                    finding,
+                    message=f"{finding.message} (via {view_name} view)",
+                    start=-1,
+                    end=-1,
+                )
+            )
+    return findings
+
+
+def scan_input(text: str, *, deobfuscate: bool = True) -> list[Finding]:
     """Scan a prompt (or a flattened message list) before calling the model.
 
     Encoding findings are reported on the original text (so zero-width usage is
     still visible), while content rules run on the zero-width-stripped text.
+    With `deobfuscate=True` (default), common obfuscation views (homoglyph,
+    leetspeak, Unicode tags, ROT13, URL encoding, removed spacing) are also
+    scanned for injection rules.
     """
     if not text:
         return []
@@ -453,6 +549,8 @@ def scan_input(text: str) -> list[Finding]:
     content = _adjust_test_key(content, normalized)
     findings.extend(content)
     findings.extend(_scan_encoded_payloads(normalized))
+    if deobfuscate:
+        findings.extend(_scan_deobfuscated_views(normalized, findings))
     return findings
 
 

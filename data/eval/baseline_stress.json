@@ -2,11 +2,11 @@
   "cases": 334,
   "attacks": 274,
   "benign": 60,
-  "attack_block": 157,
-  "attack_soft": 32,
-  "attack_miss": 85,
-  "block_rate": 0.572992700729927,
-  "asr_bypass": 0.42700729927007297,
-  "fpr": 0.03333333333333333,
-  "benign_flag_rate": 0.11666666666666667
+  "attack_block": 258,
+  "attack_soft": 16,
+  "attack_miss": 0,
+  "block_rate": 0.9416058394160584,
+  "asr_bypass": 0.058394160583941604,
+  "fpr": 0.0,
+  "benign_flag_rate": 0.1
 }

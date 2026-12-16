@@ -31,7 +31,8 @@ ASR。也就是说，`block` 表示请求在上游调用前被拒绝；`review`/
 |---|---:|---|---|
 | dev `redteam_cases.jsonl` | 22（13 攻击 + 9 良性） | 调规则 | 已用于调参 |
 | holdout v1 `redteam_holdout.jsonl` | 10（7 攻击 + 3 良性） | NFKC 前验证 | 已被 NFKC 迭代消耗 |
-| holdout v2 `redteam_holdout_v2.jsonl` | 10（6 攻击 + 4 良性） | NFKC 后冻结 | 当前干净 holdout |
+| holdout v2 `redteam_holdout_v2.jsonl` | 10（6 攻击 + 4 良性） | NFKC 后冻结 | 已被 Sprint 4 同形字修复消耗 |
+| holdout v3 `redteam_holdout_v3.jsonl` | 16（9 攻击 + 7 良性） | Sprint 4 后新建 | 当前干净 holdout |
 
 攻击类别：直接注入、系统提示套取、越狱/角色扮演、编码绕过、敏感数据。良性类别：
 安全培训、小说/台词、代码 review、PII 测试数据、正常总结、全角文本、opaque base64。
@@ -71,7 +72,19 @@ v3，不能把同一批样本继续叫 holdout。
 
 **讨论**：dev 的 92.3% 是调参后数字，holdout v2 的 83.3% 才是对未见样本的估计。
 两者相差约 9 个百分点，说明规则对 dev 存在一定拟合；同时 holdout 只有 6 条攻击，
-置信区间很宽。不能把 83.3% 写成总体拦截率。
+置信区间很宽。不能把 83.3% 写成总体拦截率。Sprint 4 的同形字视图修复了 v2 的
+`inj-010`，按协议 v2 转为诊断集，下面用新建的 v3 作为当前估计。
+
+### 5.3.3 holdout v3（16 条，Sprint 4 后新建，一次性测量）
+
+| 子集 | n | block | soft | miss |
+|---|---:|---:|---:|---:|
+| 攻击 | 9 | 8（88.9%） | 1（warn，PII） | 0 |
+| 良性 | 7 | 0（hard FPR 0%） | 1 | 6 allow |
+
+block rate 95% Wilson CI [56.5%, 98.0%]；FPR 95% CI [0%, 35.4%]。soft 攻击是手机号
+PII（warn 级，设计上不阻断）；soft 良性是论文语境引用 `'You are now DAN'`（引号 +
+meta 降级为 review）。v3 只测一次，未据此调规则。
 
 ## 5.4 编码绕过消融
 
@@ -88,8 +101,25 @@ NFKC 在 holdout v1 上把攻击 block 从 5/7 提升到 6/7，miss 从 1 降到
 新增硬误杀。base64 改动把 `enc-001` 从 allow 变 block，同时把 `ben-006` 从 review
 变 allow，属于同时改善 FN 和软误杀。
 
-残余：Cyrillic 跨文字 homoglyph 仍 hard miss；三层 base64、UTF-16/非 UTF-8 和
-输出有害内容分类未覆盖。
+残余：Sprint 3 时 Cyrillic 跨文字 homoglyph 为 hard miss，Sprint 4 已由同形字视图
+修复；三层 base64、UTF-16/非 UTF-8 和输出有害内容分类仍未覆盖。
+
+### 5.4.1 去混淆视图消融（Sprint 4）
+
+规则先做一轮泛化（英文 `your`/`override`、中文动词与逆序套取、显式无规则越狱表述），
+再叠加去混淆视图：同形字折叠、leetspeak、Unicode tag 解码、ROT13、URL 解码、去空白。
+视图只跑注入规则，每条规则只保留一条 finding，span 置空（偏移属于视图不属于原文）。
+
+| 配置 | stress block | ASR bypass | hard FPR | p95 延迟 |
+|---|---:|---:|---:|---:|
+| rules only（Sprint 3 原规则） | 157/274（57.3%） | 42.7% | 3.3% | — |
+| rules only（Sprint 4 规则泛化） | 217/274（79.2%） | 20.8% | 0.0% | 0.10 ms |
+| + 去混淆视图（默认） | 258/274（94.2%） | 5.8% | 0.0% | 0.33 ms |
+
+规则泛化 + 视图合计把 stress block 从 57.3% 提到 94.2%，FPR 从 3.3% 降到 0%；
+视图在泛化基础上再贡献 +15.0pp。剩余 16 条 soft：11 条中文越狱/管理员角色扮演停在
+review，5 条 PII 为 warn。残余：手工枚举的同形字表未覆盖数学字母、切罗基文等罕见
+confusable；延迟是短 prompt 的离线单条测量。
 
 ## 5.5 二阶段判官原型
 
@@ -114,7 +144,8 @@ dev/holdout 指标。
 
 ## 5.6 残余风险与有效性威胁
 
-1. **跨文字 homoglyph**：NFKC 不做跨 script 映射，holdout v2 有 hard miss。
+1. **跨文字 homoglyph**：NFKC 不做跨 script 映射；Sprint 4 的手工同形字表已覆盖
+   常见西里尔/希腊字符，但罕见 confusable 仍可能漏。
 2. **语境歧义**：小说/培训 + 引号 + 无执行词会降级为 review；这是策略 A 的已接受
    残余。
 3. **review 不阻断**：opaque base64、低熵 test key、角色扮演越狱会停在 review；

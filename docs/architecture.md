@@ -63,7 +63,7 @@ OpenAI-compatible SSE or JSON
 
 | 风险 | 本项目对应措施 | 状态 |
 |---|---|---|
-| LLM01 Prompt Injection | 来源分级（system 不参与注入判定）、规则引擎、NFKC/零宽/base64 归一化、编码绕过检测、工具定义扫描（tool poisoning） | 规则层 + 来源模型 + 工具定义扫描已完成；同形字/leet/tag 归一化待做，判官复核队列待做 |
+| LLM01 Prompt Injection | 来源分级（system 不参与注入判定）、规则引擎、NFKC/零宽/base64 归一化、去混淆视图（同形字/leet/tag/ROT13/URL/拆字）、编码绕过检测、工具定义扫描（tool poisoning） | 规则层 + 来源模型 + 去混淆视图 + 工具定义扫描已完成；判官复核队列待做 |
 | LLM02 Sensitive Information Disclosure | 输入/输出 PII 与密钥识别、掩码 | 规则层已完成 |
 | LLM06 Excessive Agency | 工具白名单、JSON Schema 参数校验、host 白名单、参数外泄检查、一次性审批 token | 已完成基础版；图形化审批队列待做 |
 | LLM07 System Prompt Leakage | canary 输出检测 | 检测已完成；注入待接入 |

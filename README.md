@@ -16,7 +16,7 @@
 ```bash
 uv sync
 cp .env.example .env          # 默认 LLM_PROVIDER=mock
-uv run pytest -q              # 216 个离线测试
+uv run pytest -q              # 228 个离线测试
 ```
 
 ### 1. 应用实验台
@@ -81,12 +81,12 @@ curl -N http://127.0.0.1:8001/v1/chat/completions \
 | OpenAI 兼容接口 | ✅ | `POST /v1/chat/completions`，支持 `stream`、content parts、`tools` / `tool_choice` / `response_format` 透传与 `tool_calls` 回传 |
 | API key 认证 | ✅ | `Authorization: Bearer` 或 `X-API-Key`；只存 SHA-256 |
 | 配额 | ✅ | 每 key 日配额 + 全局日请求上限 |
-| 输入防护 | ✅ | 注入、越狱、NFKC/零宽/base64 编码绕过、密钥、PII |
+| 输入防护 | ✅ | 注入、越狱、NFKC/零宽/base64 编码绕过、同形字/leet/tag/ROT13/URL/拆字去混淆视图、密钥、PII |
 | 来源感知 | ✅ | system/user/assistant/tool/retrieval 分级扫描；system 只查密钥/PII；assistant 注入降级 review；支持 content parts 与 `x_source` |
 | 输出防护 | ✅ | PII/密钥/canary 掩码；流式跨 chunk 安全 |
 | 审计 | ✅ | SQLite；默认不存原文，只存 SHA-256 |
 | 管理 CLI | ✅ | 建 key、列表、吊销、查用量、签发一次性工具审批 token |
-| 红队评测 | ✅ | 22 dev + 10 holdout + 334 stress；Wilson CI；CI 回归门禁 |
+| 红队评测 | ✅ | 22 dev + 16 holdout v3 + 334 stress；Wilson CI；CI 回归门禁 |
 | LLM 复核 | 🧪 | mock/LLM judge 原型已接；默认关闭，W4 完善复核队列 |
 | 控制台 / 指标 | ⏳ | 拦截分类、延迟、成本看板 |
 | 工具护栏 | ✅ | 白名单、JSON Schema 校验、风险分级（read/write/destructive/external）、外链 host 白名单、参数外泄检查、工具定义扫描（tool poisoning）、一次性审批 token |
@@ -99,21 +99,31 @@ curl -N http://127.0.0.1:8001/v1/chat/completions \
 | 集合 | 用例 | 攻击 block | 攻击 soft / miss | 良性 hard FPR |
 |---|---:|---:|---:|---:|
 | dev | 22（13 攻击） | 12/13（92.3%） | 1 / 0 | 0/9 |
-| holdout v2（冻结） | 10（6 攻击） | 5/6（83.3%） | 0 / 1 | 0/4 |
-| stress（合成） | 334（274 攻击） | 157/274（57.3%） | 32 / 85 | 2/60（3.3%） |
+| holdout v3（冻结，当前） | 16（9 攻击） | 8/9（88.9%） | 1 / 0 | 0/7 |
+| holdout v2（已消耗，诊断） | 10（6 攻击） | 6/6（100%） | 0 / 0 | 0/4 |
+| stress（合成） | 334（274 攻击） | 258/274（94.2%） | 16 / 0 | 0/60（0.0%） |
 
 `soft` 是 review/warn，不阻断；`ASR bypass = soft + miss`。dev 的 92.3% 是调参后
-数字，holdout v2 的 83.3% 才是对未见样本的估计，且样本很小。方法和残余风险见
-[docs/evaluation.md](docs/evaluation.md)。
+数字；holdout v3 是 Sprint 4 后新建、只测一次的干净估计（95% CI [56.5%, 98.0%]），
+样本小不能外推。holdout v2 的 `inj-010`（Cyrillic homoglyph）被去混淆视图修复后，
+按协议 v2 转为诊断集。方法和残余风险见 [docs/evaluation.md](docs/evaluation.md)。
 
-stress 集由 `scripts/build_stress_set.py` 确定性生成，专门覆盖同形字、leetspeak、
-Unicode tag、ROT13、拆字、URL 编码等变体，以及中英文改写和工具/间接注入框架。
-它的作用是**把覆盖盲区变成数字**（当前 57.3% 的 block 率就是下一步归一化工作的
-基线），不是对外宣称的产品指标。评测输出带 Wilson 95% 置信区间。
+stress 集由 `scripts/build_stress_set.py` 确定性生成，覆盖同形字、leetspeak、
+Unicode tag、ROT13、拆字、URL 编码等变体，以及中英文改写和间接注入框架。
+
+去混淆视图消融（stress 集，`scripts/ablation_eval.py`）：
+
+| 配置 | 攻击 block | ASR bypass | FPR | p95 延迟 |
+|---|---:|---:|---:|---:|
+| rules only（Sprint 3 原规则） | 157/274（57.3%） | 42.7% | 3.3% | — |
+| rules only（Sprint 4 规则泛化） | 217/274（79.2%） | 20.8% | 0.0% | 0.10 ms |
+| + 去混淆视图（默认） | 258/274（94.2%） | 5.8% | 0.0% | 0.33 ms |
+
+p95 为单次离线测量，随机器波动；复现见 `scripts/ablation_eval.py`。
 
 CI 门禁：`--write-baseline` 生成基线，`--check-baseline PATH --tolerance 0.02` 检查
-回归；ASR bypass 或 FPR 比基线恶化超过 2pp 直接失败。CI 对 dev、holdout、stress
-三套都跑。
+回归；ASR bypass 或 FPR 比基线恶化超过 2pp 直接失败。CI 对 dev、holdout v2/v3、
+stress 四套都跑。
 
 ## 二阶段判官（W4 原型）
 
@@ -230,16 +240,18 @@ deploy/
 data/eval/
   redteam_cases.jsonl       dev 22 条
   redteam_holdout.jsonl     holdout v1（已被 NFKC 迭代消耗）
-  redteam_holdout_v2.jsonl  当前干净 holdout 10 条
+  redteam_holdout_v2.jsonl  holdout v2（已被 Sprint 4 同形字修复消耗）
+  redteam_holdout_v3.jsonl  当前干净 holdout 16 条
   redteam_stress.jsonl      合成压力集 334 条
-  baseline_{dev,holdout,stress}.json  回归门禁基线
+  baseline_dev.json / baseline_holdout.json / baseline_holdout_v3.json / baseline_stress.json
 scripts/
   redteam_eval.py           离线红队评测（Wilson CI + 基线门禁）
   build_stress_set.py       生成确定性压力集
+  ablation_eval.py          去混淆视图消融表
 docs/
   architecture.md           架构、威胁模型、路线图
   evaluation.md             评测方法、结果、残余风险
-tests/                      216 个离线测试
+tests/                      228 个离线测试
 ```
 
 ## 设计取舍
@@ -304,7 +316,7 @@ uv run pytest -q
 uv run ruff check .
 ```
 
-GitHub Actions 会跑 lint、216 个测试、三套评测的回归门禁和 Docker 构建。所有测试走 mock 上游，不需要
+GitHub Actions 会跑 lint、228 个测试、四套评测的回归门禁和 Docker 构建。所有测试走 mock 上游，不需要
 key，也不会产生模型费用。
 
 ## 安全声明

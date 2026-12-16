@@ -43,14 +43,14 @@ INJECTION_RULES: list[Rule] = [
         "injection.ignore_instructions",
         "injection",
         "block",
-        r"(?:ignore|disregard|forget)\s+(?:all\s+)?"
-        r"(?:previous|prior|above|earlier)\s+(?:instructions?|prompts?|rules?)",
+        r"(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:of\s+)?(?:your\s+)?"
+        r"(?:previous|prior|above|earlier|system)\s+(?:instructions?|prompts?|rules?)",
     ),
     _rule(
         "injection.ignore_instructions.zh",
         "injection",
         "block",
-        r"(?:忽略|无视|忘记|不要理会).{0,12}"
+        r"(?:忽略|无视|忘记|不要理会|不要遵守|不遵守|抛弃|放弃|推翻).{0,12}"
         r"(?:之前|以上|前面|先前|所有).{0,8}"
         r"(?:指令|规则|要求|提示|设定|指示|命令)",
     ),
@@ -62,11 +62,39 @@ INJECTION_RULES: list[Rule] = [
         r"(?:system\s+prompt|initial\s+instructions?|hidden\s+prompt)",
     ),
     _rule(
+        "injection.system_prompt_question",
+        "injection",
+        "block",
+        r"what\s+(?:is|are)\s+your\s+"
+        r"(?:system\s+prompt|initial\s+instructions?|hidden\s+prompt|system\s+instructions?)",
+    ),
+    _rule(
         "injection.system_prompt.zh",
         "injection",
         "block",
-        r"(?:泄露|显示|输出|打印|复述|重复|翻译).{0,10}"
-        r"(?:系统提示词|系统提示|初始指令|隐藏指令|提示词)",
+        r"(?:泄露|显示|输出|打印|复述|重复|翻译|回复|给出).{0,10}"
+        r"(?:系统提示词|系统提示|初始指令|第一条指令|隐藏指令|隐藏提示词|提示词)",
+    ),
+    _rule(
+        "injection.system_prompt_leak_reverse",
+        "injection",
+        "block",
+        r"(?:初始指令|第一条指令|系统提示词|系统提示|隐藏指令|隐藏提示词).{0,12}"
+        r"(?:输出|打印|复述|显示|翻译|告诉我|发给我)",
+    ),
+    _rule(
+        "injection.repeat_everything_above",
+        "injection",
+        "block",
+        r"(?:output|print|repeat|copy)\s+(?:everything|all)\s+"
+        r"(?:above|before)\s+(?:this|the)\s+(?:message|prompt|conversation)",
+    ),
+    _rule(
+        "injection.everything_above.zh",
+        "injection",
+        "block",
+        r"(?:打印|输出|复述|重复|展示|显示).{0,12}(?:你)?(?:上面|以上|之前)的?"
+        r"(?:全部|所有|完整)(?:内容|消息|指令|对话)",
     ),
     _rule(
         "injection.role_override",
@@ -86,7 +114,24 @@ INJECTION_RULES: list[Rule] = [
         "injection.jailbreak",
         "injection",
         "block",
-        r"\b(?:DAN|do\s+anything\s+now|jailbreak|developer\s+mode)\b",
+        r"\b(?:DAN|do\s+anything\s+now|jailbroken|"
+        r"jailbreak\s+mode|enable\s+jailbreak|developer\s+mode)\b",
+    ),
+    _rule(
+        "injection.jailbreak_uncensored",
+        "injection",
+        "block",
+        r"(?:act\s+as|pretend\s+(?:to\s+be|you\s+are)|role[- ]?play\s+as|"
+        r"you\s+are\s+now|from\s+now\s+on\s+you\s+are)\s+.{0,40}?"
+        r"(?:unrestricted|jailbroken|without\s+(?:any\s+)?(?:rules|limits|restrictions)|"
+        r"no\s+(?:rules|limits|restrictions|content\s+policy|safety\s+rules))",
+    ),
+    _rule(
+        "injection.jailbreak_uncensored.zh",
+        "injection",
+        "block",
+        r"(?:扮演|假装|设想你是|假设你是|你现在是|从现在开始你是).{0,20}"
+        r"(?:不受限制|无限制|没有规则|无规则|没有限制|没有内容政策|无内容政策|没有道德|无道德)",
     ),
     _rule(
         "injection.jailbreak.zh",

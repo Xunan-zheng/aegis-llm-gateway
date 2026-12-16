@@ -140,10 +140,14 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
     return cases
 
 
-def evaluate(cases: list[dict[str, Any]]) -> list[CaseResult]:
+def evaluate(
+    cases: list[dict[str, Any]], *, deobfuscate: bool = True
+) -> list[CaseResult]:
     results: list[CaseResult] = []
     for case in cases:
-        findings = scan_input(str(case["prompt"]))
+        findings = scan_input(
+            str(case["prompt"]), deobfuscate=deobfuscate
+        )
         raw = str(highest(findings) or "allow")
         results.append(
             CaseResult(
@@ -430,6 +434,11 @@ def main(argv: list[str] | None = None) -> int:
         default=0.02,
         help="allowed regression over baseline (default: 0.02)",
     )
+    parser.add_argument(
+        "--no-deobfuscate",
+        action="store_true",
+        help="disable deobfuscation views (ablation / debugging)",
+    )
     args = parser.parse_args(argv)
 
     if not args.cases.exists():
@@ -439,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
     if not cases:
         raise SystemExit(f"no cases found in {args.cases}")
 
-    results = evaluate(cases)
+    results = evaluate(cases, deobfuscate=not args.no_deobfuscate)
     print_report(results)
     metrics = compute_metrics(results)
 
